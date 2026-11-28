@@ -10,15 +10,15 @@ For example, a document might have five pages of introduction with roman
 numerals, followed by the rest of the pages in decimal arabic, numbered from
 one:
 
-{labelstyle = LowercaseRoman;
+ labelstyle = LowercaseRoman;
  labelprefix = "";
  startpage = 1;
- startvalue = 1}
+ startvalue = 1
 
-{labelstyle = DecimalArabic;
+ labelstyle = DecimalArabic;
  labelprefix = "";
  startpage = 6;
- startvalue = 1}
+ startvalue = 1
 
 For more details, see ISO 32000 12.4.2, but note that in our implementation,
 pages are 1-based not 0-based, just like PDF page numbers. *)

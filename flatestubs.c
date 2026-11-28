@@ -170,7 +170,7 @@ value camlpdf_camlzip_inflate(value vzs, value srcbuf, value srcpos, value srcle
   retcode = mz_inflate(zs, camlpdf_camlzip_flush_table[Int_val(vflush)]);
   /*printf("retcode = %i\n", retcode);*/
   if (retcode == MZ_BUF_ERROR || retcode == MZ_DATA_ERROR) camlpdf_buf_error_count += 1; else camlpdf_buf_error_count = 0;
-  if (retcode < 0 && retcode != MZ_BUF_ERROR && retcode != MZ_DATA_ERROR ||
+  if ((retcode < 0 && retcode != MZ_BUF_ERROR && retcode != MZ_DATA_ERROR) ||
       retcode == MZ_NEED_DICT)
     camlpdf_camlzip_error("Zlib.inflate", vzs);
   used_in = Long_val(srclen) - zs->avail_in;
