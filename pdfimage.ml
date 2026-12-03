@@ -22,7 +22,9 @@ let invert_bits s =
     bset s x (bget s x lxor 255)
   done
 
-let decode fs bpc image =
+(* [unit_range]: the components of the colour space range over [0, 1] (all but
+Lab and some ICC-based spaces), so that decoded values are clipped to it. *)
+let decode ?(unit_range = false) fs bpc image =
   (*i Printf.printf "decode, %i floats, BPC %i\n" (Array.length fs) bpc; i*)
   match Array.length fs with
   | 0 -> ()
@@ -35,13 +37,13 @@ let decode fs bpc image =
         done;
         (*i Printf.printf "ident: %b\n" !ident; i*)
         if not !ident then
-          (* The decoded value is a colour component, for instance in [0, 1] for
-             DeviceGray, DeviceRGB or DeviceCMYK: scale it back to a sample. *)
+          (* The decoded value is a colour component: when it ranges over [0, 1],
+             clip it and scale it back to a sample. *)
           let interpolate dmin dmax x =
             let maxval = 2.0 ** float bpc -. 1. in
             let v = dmin +. (float x *. (dmax -. dmin) /. maxval) in
-            if dmin >= 0. && dmin <= 1. && dmax >= 0. && dmax <= 1. then
-              max 0 (min (int_of_float maxval) (int_of_float (v *. maxval +. 0.5)))
+            if unit_range then
+              int_of_float (Float.min 1. (Float.max 0. v) *. maxval +. 0.5)
             else
               int_of_float v
           in
@@ -511,7 +513,16 @@ let get_image_24bpp pdf resources stream =
                       | _ -> raise (Pdf.PDFError "Bad /Decode")
                     in
                       begin match raw with
-                      | Raw (_, _, _, data) -> if floats <> [||] then decode floats bpc data;
+                      | Raw (_, _, _, data) ->
+                          let unit_range =
+                            match colspace pdf dict resources with
+                            | Pdfspace.Lab _ -> false
+                            | Pdfspace.ICCBased {Pdfspace.icc_range = r} ->
+                                Array.for_all (fun x -> x >= 0. && x <= 1.) r
+                            | _ -> true
+                            | exception _ -> false
+                          in
+                            if floats <> [||] then decode ~unit_range floats bpc data;
                       | _ -> ()
                       end;
                       raw
