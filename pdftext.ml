@@ -879,7 +879,7 @@ let rec codepoints_of_utf16be_inner prev = function
             let w2 = (w2a lsl 8) lor w2b in
               if w2 >= 0xDC00 && w2 <= 0xDFFF then
                 let ho = w1 land 0b1111111111
-                in let lo = w2 lsr 6 in
+                in let lo = w2 land 0b1111111111 in
                   codepoints_of_utf16be_inner
                     ((((ho lsl 10) lor lo) + 0x10000)::prev) more
               else
