@@ -262,11 +262,10 @@ val pair_ext : ('a -> 'a -> 'b) -> ('a -> 'b) -> 'a list -> 'b list
 (** As [couple_reduce] is to [couple], so [pair_reduce] is to [pair]. *)
 val pair_reduce : ('a -> 'a -> 'a) -> 'a list -> 'a
 
-val keep : (('a -> bool) -> 'a list -> 'a list)
-
 (** [List.filter] has a confusing name, so we define [keep] and [lose] to avoid
-error. [keep] keeps all those matching the predicate, [lose] loses all thos
+error. [keep] keeps all those matching the predicate, [lose] loses all those
 matching a predicate. *)
+val keep : (('a -> bool) -> 'a list -> 'a list)
 val lose : ('a -> bool) -> ('a list -> 'a list)
 
 (** [many x n] makes a list of length [n] with each element equal to [x]. *)
@@ -382,7 +381,6 @@ val i32succ : (int32 -> int32)
 val i32pred : (int32 -> int32)
 val i32max : (int32 -> int32 -> int32)
 val i32min : (int32 -> int32 -> int32)
-
 val i64ofi : (int -> int64)
 val i64toi : (int64 -> int)
 val i64tof : (int64 -> float)
