@@ -35,8 +35,15 @@ let decode fs bpc image =
         done;
         (*i Printf.printf "ident: %b\n" !ident; i*)
         if not !ident then
+          (* The decoded value is a colour component, for instance in [0, 1] for
+             DeviceGray, DeviceRGB or DeviceCMYK: scale it back to a sample. *)
           let interpolate dmin dmax x =
-            int_of_float (dmin +. (float x *. (dmax -. dmin) /. (2.0 ** float bpc -. 1.)))
+            let maxval = 2.0 ** float bpc -. 1. in
+            let v = dmin +. (float x *. (dmax -. dmin) /. maxval) in
+            if dmin >= 0. && dmin <= 1. && dmax >= 0. && dmax <= 1. then
+              max 0 (min (int_of_float maxval) (int_of_float (v *. maxval +. 0.5)))
+            else
+              int_of_float v
           in
             let functions =
               Array.init (l / 2) (function i -> interpolate (fs.(i * 2)) (fs.(i * 2 + 1)))
