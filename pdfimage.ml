@@ -508,8 +508,13 @@ let get_image_24bpp pdf resources stream =
                 (* Decode the samples themselves, one function per component of the
                    colour space, before their conversion to 24 bits per pixel (which
                    changes the number of components, e.g. for DeviceCMYK). *)
+                let identity =
+                  let r = ref true in
+                    Array.iteri (fun i x -> if x <> (if i mod 2 = 0 then 0. else 1.) then r := false) floats;
+                    !r
+                in
                 let s =
-                  if floats = [||] then s else
+                  if identity then s else
                     let unit_range =
                       match colspace pdf dict resources with
                       | Pdfspace.Lab _ -> false
