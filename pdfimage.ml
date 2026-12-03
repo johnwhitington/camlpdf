@@ -508,24 +508,31 @@ let get_image_24bpp pdf resources stream =
                 (* Decode the samples themselves, one function per component of the
                    colour space, before their conversion to 24 bits per pixel (which
                    changes the number of components, e.g. for DeviceCMYK). *)
+                if odd (Array.length floats) then raise (Pdf.PDFError "Bad /Decode");
                 let identity =
                   let r = ref true in
                     Array.iteri (fun i x -> if x <> (if i mod 2 = 0 then 0. else 1.) then r := false) floats;
                     !r
                 in
+                let space = try Some (colspace pdf dict resources) with _ -> None in
                 let s =
-                  if identity then s else
-                    let unit_range =
-                      match colspace pdf dict resources with
-                      | Pdfspace.Lab _ -> false
-                      | Pdfspace.ICCBased {Pdfspace.icc_range = r} ->
-                          Array.for_all (fun x -> x >= 0. && x <= 1.) r
-                      | _ -> true
-                      | exception _ -> false
-                    in
-                    let s = copybytes s in
-                      decode ~unit_range floats bpc s;
-                      s
+                  match space with
+                  | _ when identity -> s
+                  (* The samples are palette indices, not colour components. *)
+                  | Some (Pdfspace.Indexed _) -> s
+                  | _ ->
+                      let unit_range =
+                        match space with
+                        | Some (Pdfspace.Lab _) | None -> false
+                        | Some (Pdfspace.ICCBased {Pdfspace.icc_range = r}) ->
+                            let ok = ref true in
+                              Array.iteri (fun i x -> if x <> (if i mod 2 = 0 then 0. else 1.) then ok := false) r;
+                              !ok
+                        | Some _ -> true
+                      in
+                      let s = copybytes s in
+                        decode ~unit_range floats bpc s;
+                        s
                 in
                   get_raw_image pdf resources width height dict s
             | Some (Pdf.Name ("/DCTDecode" | "/DCT"))
