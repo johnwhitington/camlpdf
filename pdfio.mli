@@ -143,10 +143,12 @@ val bset : bytes -> int -> int -> unit
 (** Like [bset] but with no range checking *)
 val bset_unsafe : bytes -> int -> int -> unit
 
-(** [setinit i s o l] sets s o...o + l - 1 from the input *)
+(** [setinit i s o l] sets s o...o + l - 1 from the input. Raises [End_of_file]
+if the input ends first. *)
 val setinit : input -> bytes -> int -> int -> unit
 
-(** [setinit_string i s o l] sets s o...o + l - 1 from the input *)
+(** [setinit_string i s o l] sets s o...o + l - 1 from the input. Raises
+[End_of_file] if the input ends first. *)
 val setinit_string : input -> caml_bytes -> int -> int -> unit
 
 (** [bytes_of_input i o l] gives a [bytes] with s o...o + l - 1 from the input *)
