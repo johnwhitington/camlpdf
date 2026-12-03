@@ -3,6 +3,9 @@
 ## 2.9.4 (December 2026)
 
 - Allow common malformed CMaps (thanks Alain Frisch)
+- Fix decoding of UTF-16 surrogate pairs (thanks Alain Frisch)
+- Pdfutil.fleprint now prints to stderr rather than stdout
+- Pdfutil.manyunique and Pdfutil.splitinto reject invalid arguments
 
 ## 2.9.3 (October 2026)
 
