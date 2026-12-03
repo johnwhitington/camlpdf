@@ -497,35 +497,32 @@ let get_image_24bpp pdf resources stream =
           in
             begin match Pdf.lookup_direct_orelse pdf "/Filter" "/F" dict with
             | None | Some (Pdf.Array []) ->
-                let raw = get_raw_image pdf resources width height dict s
-                in let decode_entry = Pdf.lookup_direct_orelse pdf "/Decode" "/D" dict in
-                  (* Printf.printf "Decode entry before decode_defaults %s\n"
-                  ((function None -> "None" | Some x -> (Pdfwrite.string_of_pdf
-                  x)) decode_entry); i*)
-                  let decode_entry = decode_defaults pdf resources decode_entry dict in
-                  (*i Printf.printf "Decode entry after decode_defaults %s\n"
-                  ((function None -> "None" | Some x -> (Pdfwrite.string_of_pdf
-                  x)) decode_entry); i*)
-                    let floats =
-                      match decode_entry with
-                      | Some (Pdf.Array elts) -> Array.of_list (map (Pdf.getnum pdf) elts)
-                      | None -> [||]
-                      | _ -> raise (Pdf.PDFError "Bad /Decode")
+                let decode_entry = Pdf.lookup_direct_orelse pdf "/Decode" "/D" dict in
+                let decode_entry = decode_defaults pdf resources decode_entry dict in
+                let floats =
+                  match decode_entry with
+                  | Some (Pdf.Array elts) -> Array.of_list (map (Pdf.getnum pdf) elts)
+                  | None -> [||]
+                  | _ -> raise (Pdf.PDFError "Bad /Decode")
+                in
+                (* Decode the samples themselves, one function per component of the
+                   colour space, before their conversion to 24 bits per pixel (which
+                   changes the number of components, e.g. for DeviceCMYK). *)
+                let s =
+                  if floats = [||] then s else
+                    let unit_range =
+                      match colspace pdf dict resources with
+                      | Pdfspace.Lab _ -> false
+                      | Pdfspace.ICCBased {Pdfspace.icc_range = r} ->
+                          Array.for_all (fun x -> x >= 0. && x <= 1.) r
+                      | _ -> true
+                      | exception _ -> false
                     in
-                      begin match raw with
-                      | Raw (_, _, _, data) ->
-                          let unit_range =
-                            match colspace pdf dict resources with
-                            | Pdfspace.Lab _ -> false
-                            | Pdfspace.ICCBased {Pdfspace.icc_range = r} ->
-                                Array.for_all (fun x -> x >= 0. && x <= 1.) r
-                            | _ -> true
-                            | exception _ -> false
-                          in
-                            if floats <> [||] then decode ~unit_range floats bpc data;
-                      | _ -> ()
-                      end;
-                      raw
+                    let s = copybytes s in
+                      decode ~unit_range floats bpc s;
+                      s
+                in
+                  get_raw_image pdf resources width height dict s
             | Some (Pdf.Name ("/DCTDecode" | "/DCT"))
             | Some (Pdf.Array [Pdf.Name ("/DCTDecode" | "/DCT")]) -> JPEG (s, get_decode ())
             | Some (Pdf.Name "/JBIG2Decode")
