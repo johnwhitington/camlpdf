@@ -419,7 +419,7 @@ let output_bytes nbytes x o =
     o.output_byte ((x land (255 lsl (pos * 8))) lsr (pos * 8))
   done
 
-let make_xref_stream pdf xrefs renumbered_objects_for_streams =
+let make_xref_stream pdf xrefs renumbered_objects_for_streams xrefstart =
   let entries = ref [(0, 65535, 0)] in
     (* 1...n ones from xrefs *)
     let type1s, type1s_tranche2 =
@@ -433,6 +433,8 @@ let make_xref_stream pdf xrefs renumbered_objects_for_streams =
         renumbered_objects_for_streams;
       (* m+1...p ones from xrefs *)
       entries =@ rev (map (fun x -> (1, x, 0)) type1s_tranche2);
+      (* The xref stream itself, written at [xrefstart] as the next object. *)
+      entries =| (1, xrefstart, 0);
       let w1 = max_bytes_required (map (fun (x, _, _) -> x) !entries)
       and w2 = max_bytes_required (map (fun (_, x, _) -> x) !entries)
       and w3 = max_bytes_required (map (fun (_, _, x) -> x) !entries) in
@@ -734,11 +736,11 @@ let pdf_to_output
               if preserve_objstm || generate_objstm then
                 begin
                   let xrefstream =
-                    make_xref_stream pdf (rev !xrefs) renumbered_objects_for_streams
+                    make_xref_stream pdf (rev !xrefs) renumbered_objects_for_streams xrefstart
                   in
                     let thisnum =
                       match Pdf.lookup_direct pdf "/Size" xrefstream with
-                      | Some (Pdf.Integer i) -> i
+                      | Some (Pdf.Integer i) -> i - 1
                       | _ -> failwith "bad xref stream generated\n"
                     in
                       o.output_string (string_of_int thisnum);
