@@ -87,12 +87,14 @@ let print_bytes s =
 (* Make a bytes from a string, with no terminator. *)
 let bytes_of_string s =
   let l = String.length s in
-    let stream = mkbytes l in
-      if l > 0 then
-        for k = 0 to l - 1 do
-          bset_unsafe stream k (int_of_char (String.unsafe_get s k))
-        done;
-      stream
+    match mkbytes l with
+    | Short b -> Bytes.blit_string s 0 b 0 l; Short b
+    | stream ->
+        if l > 0 then
+          for k = 0 to l - 1 do
+            bset_unsafe stream k (int_of_char (String.unsafe_get s k))
+          done;
+        stream
 
 let bytes_of_caml_bytes s =
   let l = Bytes.length s in
@@ -461,7 +463,7 @@ let read_lines i =
 let setinit i s o l =
   if l = 0 then () else
   let max = bytes_size s - 1
-  and last = o + 1 - 1 in
+  and last = o + l - 1 in
     if o > max || o < 0 || last < 0 || last > max then raise (Failure "setinit") else
       match s with
       | Short s ->
@@ -476,7 +478,7 @@ let setinit i s o l =
 let setinit_string i s o l =
   if l = 0 then () else
   let max = Bytes.length s - 1
-  and last = o + 1 - 1 in
+  and last = o + l - 1 in
     if o > max || o < 0 || last < 0 || last > max then raise (Failure "setinit_string") else
       match i.caml_channel with
       | Some ch ->
@@ -499,7 +501,7 @@ let string_of_input i =
 let getinit i s o l =
   if l = 0 then () else
   let max = bytes_size s - 1
-  and last = o + 1 - 1 in
+  and last = o + l - 1 in
     if o > max || o < 0 || last < 0 || last > max then raise (Failure "getinit") else
       match s with
       | Short s ->
