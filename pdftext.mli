@@ -193,5 +193,6 @@ val charcode_extractor_of_font_real : ?debug:bool -> font -> (int -> int option)
 (** Table of all the entries in an encoding. *)
 val table_of_encoding : encoding -> (int, string) Hashtbl.t
 
-(** Reverse table of all the entries in an encoding. *)
+(** Reverse table of all the entries in an encoding. Glyph names which have
+been replaced at a code, e.g by /Differences, are not included for that code. *)
 val reverse_table_of_encoding : encoding -> (string, int) Hashtbl.t

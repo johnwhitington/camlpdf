@@ -916,48 +916,116 @@ let table_of_encoding encoding =
       flprint "\n";*)
       table
 
+(* [add] calls its argument on (glyph name, code) pairs, as [add_encoding]
+does. Return those pairs, in order, keeping only the ones still in effect at
+the end: a later pair for the same code (e.g from /Differences) replaces an
+earlier one. So a glyph name moved or replaced by /Differences is no longer
+found at its old code. *)
+let effective_pairs add =
+  let pairs = ref [] in
+    add (iter (fun p -> pairs := p :: !pairs));
+    let pairs = rev !pairs in
+    let forward = Hashtbl.create 256 in
+      iter (fun (name, code) -> Hashtbl.replace forward code name) pairs;
+      List.filter (fun (name, code) -> Hashtbl.find forward code = name) pairs
+
 let reverse_table_of_encoding encoding =
   let table = Hashtbl.create 203 in
-    let addvals = iter (fun (k, v) -> Hashtbl.add table k v) in
-      add_encoding addvals encoding;
-      table
+    iter
+      (fun (k, v) -> Hashtbl.add table k v)
+      (effective_pairs (fun addvals -> add_encoding addvals encoding));
+    table
+
+(* The built-in encoding of a standard 14 font. *)
+let standard14_builtin_encoding = function
+  | Symbol -> Pdfglyphlist.name_to_symbol
+  | ZapfDingbats -> Pdfglyphlist.name_to_dingbats
+  | _ -> Pdfglyphlist.name_to_standard
+
+(* True if an encoding is, or is based on, the font's built-in encoding. *)
+let rec is_implicit_encoding = function
+  | ImplicitInFontFile -> true
+  | CustomEncoding (e, _) -> is_implicit_encoding e
+  | _ -> false
+
+(* Call [addvals] on the (glyph name, code) pairs of a font's encoding, as
+[add_encoding] does. A standard 14 font has no font file, so where its encoding
+is (based on) the one implicit in the font file, we use the font's known
+built-in encoding instead. Composite fonts are not supported. *)
+let add_font_encoding addvals font =
+  match font with
+  | StandardFont (f, e) when is_implicit_encoding e ->
+      (* Added first, so that any differences take precedence. *)
+      addvals (standard14_builtin_encoding f);
+      add_encoding addvals e
+  | StandardFont (_, e) | SimpleFont {encoding = e} -> add_encoding addvals e
+  | _ -> ()
+
+(* The table from character codes to glyph names for a font. *)
+let glyphname_table_of_font font =
+  let table = Hashtbl.create 203 in
+    add_font_encoding (iter (fun (k, v) -> Hashtbl.add table v k)) font;
+    table
+
+(* The table from glyph names to character codes for a font. *)
+let reverse_glyphname_table_of_font font =
+  let table = Hashtbl.create 203 in
+    iter
+      (fun (k, v) -> Hashtbl.add table k v)
+      (effective_pairs (fun addvals -> add_font_encoding addvals font));
+    table
+
+(* A glyph name for a sequence of unicode codepoints, for when the font does
+not supply one: the name from the Adobe Glyph List if there is one, otherwise
+one of the form /uniXXXX or /uXXXXX, following the Adobe Glyph List
+Specification. *)
+let glyphname_of_codepoints codepoints =
+  match codepoints with
+  | [] -> ".notdef"
+  | _ ->
+      try Hashtbl.find (Pdfglyphlist.reverse_glyph_hashes ()) codepoints with Not_found ->
+        let is_bmp c = c < 0xD800 || c > 0xDFFF && c <= 0xFFFF in
+          if List.for_all is_bmp codepoints then
+            "/uni" ^ fold_left ( ^ ) "" (map (Printf.sprintf "%04X") codepoints)
+          else
+            "/" ^ String.concat "_"
+              (map (fun c -> if is_bmp c then Printf.sprintf "uni%04X" c else Printf.sprintf "u%X" c) codepoints)
 
 (* Method:
-    1. If there's a /ToUnicode CMap, use it.
+    1. If there's a /ToUnicode CMap, use it for the codepoints. The glyph name
+    comes from the encoding if it has one for this code, otherwise it is made
+    from the codepoints.
     2. If it is a standard 14 or simple font, use the encoding to get a glyph
     name, then look up the character in the glyph list. *)
 let text_extractor_of_font_real font =
   {convert =
-     (let encoding =
-        match font with
-        | StandardFont (_, e) -> e
-        | SimpleFont {encoding = e} -> e
-        | _ -> ImplicitInFontFile (* No support *)
-      in
-        let table = table_of_encoding encoding in
-          let tounicode_table, use_tounicode =
-            match find_tounicode font with
-            | Some tu -> tu, true
-            | None -> null_hash (), false
-          in
-            if use_tounicode then
-              function i ->
-                try
-                  begin try "/" ^ Hashtbl.find tounicode_table i with Not_found -> ".notdef" end,
-                  codepoints_of_utf16be (Hashtbl.find tounicode_table i)
-                with
-                  _ -> (* Failed *) (".notdef", [i])
-            else
-              function i ->
-                try
-                  let decoded = Hashtbl.find table i in
-                    try
-                      let codepoints = Hashtbl.find (Pdfglyphlist.glyph_hashes ()) decoded in
-                        decoded, codepoints
-                    with
-                      _ -> ("/" ^ decoded, [i])
-                with
-                _ -> (* Failed *) (".notdef", [i]));
+     (let table = glyphname_table_of_font font in
+        let tounicode_table, use_tounicode =
+          match find_tounicode font with
+          | Some tu -> tu, true
+          | None -> null_hash (), false
+        in
+          if use_tounicode then
+            function i ->
+              try
+                let codepoints = codepoints_of_utf16be (Hashtbl.find tounicode_table i) in
+                let glyphname =
+                  try Hashtbl.find table i with Not_found -> glyphname_of_codepoints codepoints
+                in
+                  glyphname, codepoints
+              with
+                _ -> (* Failed *) (".notdef", [i])
+          else
+            function i ->
+              try
+                let decoded = Hashtbl.find table i in
+                  try
+                    let codepoints = Hashtbl.find (Pdfglyphlist.glyph_hashes ()) decoded in
+                      decoded, codepoints
+                  with
+                    _ -> (decoded, [i])
+              with
+              _ -> (* Failed *) (".notdef", [i]));
     font}
 
 let text_extractor_of_font pdf fontdict =
@@ -986,12 +1054,6 @@ let glyphnames_of_text extractor text =
 code for a given unicode codepoint, if it exists in this encoding and font. *)
 let charcode_extractor_of_font_real ?(debug=false) font =
   if debug then flprint ((string_of_font font) ^ "\n");
-  let encoding =
-    match font with
-    | StandardFont (_, e) -> e
-    | SimpleFont {encoding = e} -> e
-    | _ -> ImplicitInFontFile (* No support *)
-  in
   let tounicode_reverse_table, use_tounicode =
     match find_tounicode font with
     | Some parsed ->
@@ -1011,17 +1073,38 @@ let charcode_extractor_of_font_real ?(debug=false) font =
         end
     | None -> null_hash (), false
   in
-  let table = reverse_table_of_encoding encoding in
+  let table = reverse_glyphname_table_of_font font in
   let reverse_glyph_hashes = Pdfglyphlist.reverse_glyph_hashes () in
+  (* The reverse glyph list does not cover every glyph name, e.g those of
+  ZapfDingbats, so as a fallback we map codepoints to codes via the glyph names
+  in the font's own encoding. Built only when first needed. *)
+  let codepoints_to_code =
+    lazy
+      (let t = Hashtbl.create 256 in
+       let glyph_hashes = Pdfglyphlist.glyph_hashes () in
+         iter
+           (fun (name, code) ->
+              match Hashtbl.find_opt glyph_hashes name with
+              | Some codepoints -> Hashtbl.replace t codepoints code
+              | None -> ())
+           (effective_pairs (fun addvals -> add_font_encoding addvals font));
+         t)
+  in
     function codepoint ->
       if debug then Printf.printf "Input codepoint: %X\n" codepoint;
       try
         if use_tounicode then
           Some (let r = Hashtbl.find tounicode_reverse_table [codepoint] in if debug then Printf.printf "Found charcode %i\n\n" r; r)
         else
-          let glyphname = Hashtbl.find reverse_glyph_hashes [codepoint] in
-          if debug then Printf.printf "Found glyph name %s\n" glyphname;
-            Some (let r = Hashtbl.find table glyphname in if debug then Printf.printf "Found charcode %i\n\n" r; r)
+          try
+            let glyphname = Hashtbl.find reverse_glyph_hashes [codepoint] in
+            if debug then Printf.printf "Found glyph name %s\n" glyphname;
+              Some (let r = Hashtbl.find table glyphname in if debug then Printf.printf "Found charcode %i\n\n" r; r)
+          with
+            Not_found ->
+              let r = Hashtbl.find (Lazy.force codepoints_to_code) [codepoint] in
+                if debug then Printf.printf "Found charcode %i via the font's encoding\n\n" r;
+                Some r
       with
         Not_found ->
           if debug then Pdfe.log (Printf.sprintf "Found no charcode for unicode codepoint %X.\n" codepoint);

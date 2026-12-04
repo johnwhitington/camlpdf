@@ -6,6 +6,7 @@
 - Fix decoding of UTF-16 surrogate pairs (thanks Alain Frisch)
 - Pdfutil.fleprint now prints to stderr rather than stdout
 - Pdfutil.manyunique and Pdfutil.splitinto reject invalid arguments
+- Sundry fixes to Pdftext text extraction
 
 ## 2.9.3 (October 2026)
 

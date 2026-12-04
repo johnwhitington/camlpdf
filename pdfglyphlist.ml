@@ -132,7 +132,7 @@ let name_to_standard =
   0o306; "/bullet", 0o267; "/c", 0o143; "/caron", 0o317; "/cedilla", 0o313;
   "/cent", 0o242; "/circumflex", 0o303; "/colon", 0o072; "/comma", 0o054;
   "/currency", 0o250; "/d", 0o144; "/dagger", 0o262; "/daggerdbl", 0o263;
-  "/dieresis", 0o310; "/dollar", 0o044; "/dotaccent", 0o307; "/dottlessi",
+  "/dieresis", 0o310; "/dollar", 0o044; "/dotaccent", 0o307; "/dotlessi",
   0o365; "/e", 0o145; "/eight", 0o070; "/ellipsis", 0o274; "/emdash", 0o320;
   "/endash", 0o261; "/equal", 0o075; "/exclam", 0o041; "/exclamdown", 0o241;
   "/f", 0o146; "/fi", 0o256; "/five", 0o065; "/fl", 0o257; "/florin", 0o246;
@@ -336,7 +336,7 @@ let name_to_symbol =
   "/braceleftbt", 0o376; "/bracerighttp", 0o374; "/bracerightmid", 0o375;
   "/bracerightbt", 0o376; "/braceex", 0o357; "/bracketleft", 0o133;
   "/bracketright", 0o135; "/bracketlefttp", 0o351; "/bracketleftex", 0o352;
-  "/bracketleftbt", 0o353; "/bracketrighttp", 0o371; "/brackerrightex", 0o372;
+  "/bracketleftbt", 0o353; "/bracketrighttp", 0o371; "/bracketrightex", 0o372;
   "/bracketrightbt", 0o373; "/bullet", 0o267; "/carriagereturn", 0o277; "/chi",
   0o143; "/circlemultiply", 0o304; "/circleplus", 0o305; "/club", 0o247;
   "/colon", 0o072; "/comma", 0o054; "/congruent", 0o100; "/copyrightsans",
