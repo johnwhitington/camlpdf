@@ -420,7 +420,7 @@ let output_bytes nbytes x o =
   done
 
 let make_xref_stream pdf xrefs renumbered_objects_for_streams xrefstart =
-  let entries = ref [(0, 65535, 0)] in
+  let entries = ref [(0, 0, 65535)] in
     (* 1...n ones from xrefs *)
     let type1s, type1s_tranche2 =
       cleave xrefs (length renumbered_objects_for_streams)
