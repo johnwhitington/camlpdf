@@ -432,8 +432,10 @@ let skip_stream_beginning i =
   | '\010' -> () (* Just LF *)
   | _ -> rewind i (* No padding. *)
 
-(* Return position of first character for endstream sequence, or last character
-of file if none exists. *)
+(* Return position of first character for endstream sequence, or end of file if
+none exists. The end of file is detected by a failed read rather than by
+comparing the position with [in_channel_length], since positions are shifted
+when the PDF header is preceded by other bytes (see [set_offset]). *)
 let rec find_endstream i =
   let rec match_chunk s n i =
       n = String.length s
@@ -455,9 +457,10 @@ let rec find_endstream i =
       then
         i.pos_in ()
       else
-        (if i.pos_in () = i.in_channel_length
-           then i.pos_in ()
-           else (nudge i; find_endstream i))
+        let pos = i.pos_in () in
+          if i.input_byte () = Pdfio.no_more
+            then (i.seek_in pos; pos)
+            else find_endstream i
 
 let lex_malformed_stream_data i =
   try
