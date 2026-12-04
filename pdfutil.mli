@@ -183,7 +183,7 @@ val cleavewhile : ('a -> bool) -> 'a list -> 'a list * 'a list
 (** The same as [cleavewhile], but the output lists are each unordered. *)
 val cleavewhile_unordered : ('a -> bool) -> 'a list -> 'a list * 'a list
 
-(** [isolate p p' l] isolate a central section of a list [l], from the first
+(** [isolate p p' l] isolates a central section of a list [l], from the first
 element after the elements for which predicate [p] is true, to the element
 before [p'] is first true. *)
 val isolate : ('a -> bool) -> ('a -> bool) -> 'a list -> 'a list
@@ -220,7 +220,7 @@ val setify_preserving_order : 'a list -> 'a list
 (** Same as [setify] but with good performance for large lists. *)
 val setify_large : 'a list -> 'a list
 
-(** The set [setminus a b] contains all those elements which are in [a] but are
+(** The set [setminus a b] contains all those elements which are in [a] but
 do not appear in [b]. *)
 val setminus : 'a list -> 'a list -> 'a list
 
@@ -240,7 +240,7 @@ second, and so on. *)
 val zipn : 'a list list -> 'a list list
 
 (** Couple the elements of a list [l] using given function. For instance,
-[couple ( + ) [[1; 3; 5]]] is [[4; 8]]. The two elements are applied to [f] in
+[couple ( + ) [1; 3; 5]] is [[4; 8]]. The two elements are applied to [f] in
 the order in which they appear in the input list. *)
 val couple : ('a -> 'a -> 'b) -> 'a list -> 'b list
 
@@ -252,7 +252,7 @@ element. *)
 val couple_reduce : ('a -> 'a -> 'a) -> 'a list -> 'a
 
 (** A similar function to [couple], but the coupling is non-overlapping. So
-[pair ( + ) [1; 2; 3; 4]] is [3; 7]. *)
+[pair ( + ) [1; 2; 3; 4]] is [[3; 7]]. *)
 val pair : ('a -> 'a -> 'a) -> 'a list -> 'a list
 
 (** A version of [pair] which adds a unary function for the singleton, much
@@ -416,7 +416,7 @@ val lookup_failnull : 'a -> ('a * 'b) list -> 'b
 [k]. *)
 val add : 'a -> 'b -> ('a * 'b) list -> ('a * 'b) list
 
-(** [replace k v l] replaces the existing binding of [k] in [l] with one with binds [k]
+(** [replace k v l] replaces the existing binding of [k] in [l] with one which binds [k]
 to [v]. Raises [Not_found] if there is nothing to replace. *)
 val replace : 'a -> 'b -> ('a * 'b) list -> ('a * 'b) list
 
@@ -622,7 +622,7 @@ val tuple : 'a -> 'b -> 'a * 'b
 (** Consing to each of a pair of lists at the same time. *)
 val conspair : ('a * 'b) * ('a list * 'b list) -> 'a list * 'b list
 
-(** Version of [conspair] where there may or may not be somthing to cons in each case. *)
+(** Version of [conspair] where there may or may not be something to cons in each case. *)
 val conspairopt :
   ('a option * 'b option) * ('a list * 'b list) -> 'a list * 'b list
 

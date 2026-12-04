@@ -101,7 +101,7 @@ type font =
 (** Returns a string such as "Times-Bold" for Pdftext.TimesBold etc. *)
 val string_of_standard_font : standard_font -> string
 
-(** Parses a string such as "/Times-Bold" or "/TimesNewRoman,Bold" to Pdftext.TimesRomanBold etc. *)
+(** Parses a string such as "/Times-Bold" or "/TimesNewRoman,Bold" to Pdftext.TimesBold etc. *)
 val standard_font_of_name : string -> standard_font option
 
 (** A debug string for the whole font datatype. *)
@@ -145,7 +145,7 @@ return a string representing the same unicode codepoints in UTF8 *)
 val utf8_of_pdfdocstring : string -> string
 
 (** Take a UTF8 string and convert to pdfdocencoding (if no unicode-only
-characters are used) or UTF16BE (if they are)) *)
+characters are used) or UTF16BE (if they are) *)
 val pdfdocstring_of_utf8 : string -> string
 
 (** Build a pdf string in pdfdocencoding (if no unicode-only characters are
@@ -172,7 +172,7 @@ val text_extractor_of_font : Pdf.t -> Pdf.pdfobject -> text_extractor
 val text_extractor_of_font_real : font -> text_extractor
 
 (** Return a list of unicode points from a given extractor and string (for
-example from a [Pdfpages.Op_Tj] or [Op_TJ] operator). *)
+example from a [Pdfops.Op_Tj] or [Op_TJ] operator). *)
 val codepoints_of_text : text_extractor -> string -> int list
 
 (** Return a list of glyph names from a given extractor and string *)

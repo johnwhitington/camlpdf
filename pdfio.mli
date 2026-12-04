@@ -1,4 +1,4 @@
-(** Generic Input/Ouput from/to channels, strings, files etc. *)
+(** Generic Input/Output from/to channels, strings, files etc. *)
 
 (* {2 Types} *)
 
@@ -11,7 +11,7 @@
 - [in_channel_length] is the length of the channel.
 - [set_offset] shifts the channel so positions run from offset to channel_length + offset - 1 instead of 0 to channel_length - 1.
 - [caml_channel] is the underlying OCaml channel (if any) of the input.
-- [source] is a string used to inficate the original source of the data, for debugging purposes.
+- [source] is a string used to indicate the original source of the data, for debugging purposes.
 
 *)
 type input =
@@ -27,7 +27,7 @@ type input =
 (** An output.
 
 - Calling [pos_out ()] gives the position of the next byte to be written
-- [seek_out x] moves to a a given position in the output
+- [seek_out x] moves to a given position in the output
 - [output_char] writes a given character as the next byte
 - [output_byte] writes an integer between 0 and 255 as the next byte
 - [output_string] writes a string as a sequence of bytes
@@ -75,7 +75,7 @@ val output_of_channel : out_channel -> output
 be extracted to another bytes having been written. For example, one might use a
 write bitstream (see below), and then extract the result into a [bytes] *)
 
-(** Build an input-ouput, with an initial buffer size. *)
+(** Build an input-output, with an initial buffer size. *)
 val input_output_of_bytes : int -> output * bytes ref
 
 (** Extract the contents of an input-output in bytes *)
@@ -137,7 +137,7 @@ val bget_unsafe : bytes -> int -> int
 (** [getinit f s o l] calls f on each s within o...l - 1 *)
 val getinit : output -> bytes -> int -> int -> unit
 
-(** [bset s n v] sets the value n at position v in bytes *)
+(** [bset s n v] sets the value v at position n in bytes *)
 val bset : bytes -> int -> int -> unit
 
 (** Like [bset] but with no range checking *)
@@ -246,7 +246,7 @@ val getval_31 : bitstream -> int -> int
 (** The type of most-significant-bit-first bitstreams for writing over outputs. *)
 type bitstream_write
 
-(** Return a new write bistream. *)
+(** Return a new write bitstream. *)
 val make_write_bitstream : unit -> bitstream_write
 
 (** Put a single bit, 0 or 1. *)
@@ -263,7 +263,7 @@ val align_write : bitstream_write -> unit
 val write_bitstream_append_aligned :
   bitstream_write -> bitstream_write -> bitstream_write
 
-(** Build bytes from a write bitstream, padding the with zero-valued bits. *)
+(** Build bytes from a write bitstream, padding with zero-valued bits. *)
 val bytes_of_write_bitstream : bitstream_write -> bytes
 
 (** {2 Debug } *)

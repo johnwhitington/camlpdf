@@ -10,14 +10,14 @@ type rotation =
 (** Utility function to convert from rotation to integers. *)
 val int_of_rotation : rotation -> int
 
-(** The reverse. raises [Pdf.PDFError] if its input modulo 360 is not 0, 90, 180
+(** The reverse. Raises [Pdf.PDFError] if its input modulo 360 is not 0, 90, 180
 or 270. *)
 val rotation_of_int : int -> rotation
 
 (** {2 Pages} *)
 
 (** A type representing a page. [content] is the list of objects containing the
-graphical content stream (see the [Pdfpages] module), [mediabox] the page size,
+graphical content stream (see the [Pdfops] module), [mediabox] the page size,
 [resources] the page's resource dictionary, [rotate] its rotation and [rest] any
 other entries to reside in the page dictionary. *)
 type t =
@@ -68,12 +68,12 @@ val renumber_pages : Pdf.t -> t list -> t list
 
 (** Change the pages in a document for some new ones. If the boolean is true
 and the number of pages in the old and new documents are equal (or ~changes, a
-list of (from, to) page nummber changes, is provided), references to the old
+list of (from, to) page number changes, is provided), references to the old
 pages from outside the page tree (for instance in destinations or bookmarks)
 are renumbered. This ensures bookmarks are preserved correctly. A list of (page
 number, matrix) pairs may also be supplied if the boolean is true and the
 number of old and new pages are equal. This allows transformed pages (e.g
-scaled) to have their bookmark destionations pointed at correctly. *)
+scaled) to have their bookmark destinations pointed at correctly. *)
 val change_pages :
   ?matrices:(int * Pdftransform.transform_matrix) list ->
   ?changes:((int * int) list) -> bool -> Pdf.t -> t list -> Pdf.t
@@ -99,7 +99,7 @@ val shortest_unused_prefix : Pdf.t -> string
     the prefix to any name used in any content streams. *)
 val add_prefix : Pdf.t -> string -> unit
 
-(** Calling [protect pdf] add stack operators to a pre-ISO
+(** Calling [protect pdf] adds stack operators to a pre-ISO
     content stream to ensure it is composeable. *)
 val protect : Pdfops.t list -> Pdfops.t list
 
@@ -115,7 +115,7 @@ val postpend_operators : Pdf.t -> Pdfops.t list -> ?fast:bool -> t -> t
     previous call to [Pdf.page_reference_numbers] to speed things up. *)
 val pagenumber_of_target : ?fastrefnums:(int, int) Hashtbl.t -> Pdf.t -> Pdfdest.t -> int
 
-(** Build a basic [Fit] destintation from a page number of a PDF. *)
+(** Build a basic [Fit] destination from a page number of a PDF. *)
 val target_of_pagenumber : Pdf.t -> int -> Pdfdest.t
 
 (** Generate a PDF file with a single A4 page. Unlike [Pdf.empty] it is a fully

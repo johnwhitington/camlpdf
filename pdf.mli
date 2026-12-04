@@ -58,7 +58,7 @@ type event = Altered | Deleted
 [maxobjnum] is the biggest object number seen yet. [parse] is a function to
 parse a non-object stream object given its object number, [pdfobjects] is the
 object map itself. [object_stream_ids] is a hash table of (object number,
-was-stored-in-obect-stream-number) pairs, which is used to reconstruct stream
+was-stored-in-object-stream-number) pairs, which is used to reconstruct stream
 objects when preserving them upon write. [log] is the log of events used when
 writing with incremental update. *)
 type pdfobjects =
@@ -108,7 +108,7 @@ val empty : unit -> t
 wide range of circumstances, and may be raised from many functions. *)
 exception PDFError of string
 
-(** This function, given a [Pdfio.input] and an ancilliary string, builds an
+(** This function, given a [Pdfio.input] and an ancillary string, builds an
 error string which includes the source of the Pdfio.input (filename, string,
 bytes etc) so we can trace what it was originally built from *)
 val input_pdferror : Pdfio.input -> string -> string
@@ -155,7 +155,7 @@ val lookup_chain : t -> pdfobject -> string list -> pdfobject option
     not exist, it is created as direct, nested, dictionaries. *)
 val replace_chain : t -> string list -> pdfobject -> unit
 
-(** [remove_chain doc chain obj] removes the object at the given chain. True is
+(** [remove_chain doc chain] removes the object at the given chain. True is
     returned if it was removed, false otherwise. Only for chains entirely
     composed of dictionaries for now. *)
 val remove_chain : t -> string list -> bool
@@ -197,7 +197,7 @@ val addobj_given_num : t -> (int * pdfobject) -> unit
 val parse_rectangle : t -> pdfobject -> float * float * float * float
 
 (** Calling [parse_matrix pdf name dict] parses a PDF matrix found under
-key [name] in dictionary [dict] into a [Transform.transform_matrix]. If there is
+key [name] in dictionary [dict] into a [Pdftransform.transform_matrix]. If there is
 no matrix, the identity matrix is returned. *)
 val parse_matrix : t -> string -> pdfobject -> Pdftransform.transform_matrix 
 
@@ -214,14 +214,14 @@ val unique_key : string -> pdfobject -> string
 
 (** {2 Iteration} *)
 
-(** Iterate over the objects in a document. The iterating functions recieves both
+(** Iterate over the objects in a document. The iterating function receives both
 object number and object from the object map. *)
 val objiter : (int -> pdfobject -> unit) -> t -> unit
 
 (** The same, but in object number order. *)
 val objiter_inorder : (int -> pdfobject -> unit) -> t -> unit
 
-(** Iterate over the objects in a document. The iterating functions recieves
+(** Iterate over the objects in a document. The iterating function receives
 object number, generation number and object from the object map. *)
 val objiter_gen : (int -> int -> pdfobject -> unit) -> t -> unit
 
@@ -241,7 +241,7 @@ val remove_unreferenced : t -> unit
 
 (** {2 Miscellaneous} *)
 
-(** These functions were previsouly undocumented. They are documented here for
+(** These functions were previously undocumented. They are documented here for
     now, and in the future will be categorised more sensibly. *)
 
 (** True if a character is PDF whitespace. *)
@@ -279,17 +279,17 @@ val renumber_object_parsed : preserve_order:bool -> t -> (int, int) Hashtbl.t ->
 (** Fetch a stream, if necessary, and return its contents (with no processing). *)
 val bigarray_of_stream : pdfobject -> Pdfio.bytes
 
-(** Make a objects entry from a parser and a list of (number, object) pairs. *)
+(** Make an objects entry from a parser and a list of (number, object) pairs. *)
 val objects_of_list :
   (int -> pdfobject) option -> (int * (objectdata ref * int)) list -> pdfobjects
 
 (** Calling [objects_referenced no_follow_entries no_follow_contains pdf
-    pdfobject] find the objects reachable from the given object. Dictionary
+    pdfobject] finds the objects reachable from the given object. Dictionary
     keys in [no_follow_entries] are not explored. Dictionaries containing
     entries in [no_follow_contains] are not explored. *)
 val objects_referenced : string list -> (string * pdfobject) list -> t -> pdfobject -> int list
 
-(** Generate and ID for a PDF document given its prospective file name (and
+(** Generate an ID for a PDF document given its prospective file name (and
     using the current date and time). If the file name is blank, the ID is
     still likely to be unique, being based on date and time only. If
     environment variable CAMLPDF_REPRODUCIBLE_IDS=true is set, the ID will instead
@@ -313,7 +313,7 @@ val contents_of_nametree : t -> pdfobject -> (pdfobject * pdfobject) list
 (** Copy a PDF data structure so that nothing is shared with the original. *)
 val deep_copy : t -> t
 
-(** Change the /ID string in a PDF's trailer dicfionary *)
+(** Change the /ID string in a PDF's trailer dictionary *)
 val change_id : t -> string -> unit
 
 (**/**)

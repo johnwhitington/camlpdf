@@ -9,7 +9,7 @@ val default : logger
 (** The current error logger, set to [default] upon startup. *)
 val logger : logger ref
 
-(** If set (default clear), identical errors in sequence will be supressed. *)
+(** If set (default clear), identical errors in sequence will be suppressed. *)
 val suppress_adjacent_duplicates : bool ref
 
 (** Log a string. *)

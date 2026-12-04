@@ -85,7 +85,7 @@ val lex_hexstring : Pdfio.input -> Pdfgenlex.t
 (** Lex a comment, assuming there is one to lex. *)
 val lex_comment : Pdfio.input -> Pdfgenlex.t
 
-(** Lex a dictinonary, assuming there is one to lex. *)
+(** Lex a dictionary, assuming there is one to lex. *)
 val lex_dictionary : bool -> Pdfio.input -> Pdfgenlex.t list
 
 (** Lex stream data of the given length. If the boolean is true, then actually

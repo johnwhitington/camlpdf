@@ -27,7 +27,7 @@ type encryption =
 
 (** {2 Writing to outputs, channels and files.} *)
 
-(** Write a PDF document to an [Pdfio.output], optionally encrypting. If
+(** Write a PDF document to a [Pdfio.output], optionally encrypting. If
 [?preserve_objstm] is set (default is false), object streams which were in the
 original file will be preserved. If [?create_objstm] is set (default is false),
 additional new object streams will be created. To re-encrypt the file using its
@@ -71,7 +71,7 @@ val string_of_pdf : Pdf.pdfobject -> string
 (** Calculate a string of a pdf object, but include binary data too. *)
 val string_of_pdf_including_data : Pdf.pdfobject -> string
 
-(** For debug, print out the PDFs objects to standard output. *)
+(** For debug, print out the PDF's objects to standard output. *)
 val debug_whole_pdf : Pdf.t -> unit
 
 (** Convert a PDF string to Hex PDF string representation *)

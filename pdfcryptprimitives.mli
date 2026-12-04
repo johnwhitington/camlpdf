@@ -5,7 +5,7 @@ val crypt : int array -> Pdfio.bytes -> Pdfio.bytes
 
 (** [aes_decrypt_data nk key data] decrypts AES data for the given key length,
 key, and data. If [remove_padding] is [true] (which it is by default), padding
-wil be removed from the output *)
+will be removed from the output *)
 val aes_decrypt_data :
   ?remove_padding:bool -> int -> int array -> Pdfio.bytes -> Pdfio.bytes
 
@@ -13,7 +13,7 @@ val aes_decrypt_data :
 val aes_decrypt_data_ecb :
   ?remove_padding:bool -> int -> int array -> Pdfio.bytes -> Pdfio.bytes
 
-(** [aes_encrypt_data nk key data] encryptes with AES, given a key length, key
+(** [aes_encrypt_data nk key data] encrypts with AES, given a key length, key
 and data. The first block (by default a random one) can be overridden by
 specifying [firstblock], an array of length 16. *) 
 val aes_encrypt_data :
@@ -25,7 +25,7 @@ val aes_encrypt_data_ecb : int -> int array -> Pdfio.bytes -> Pdfio.bytes
 (** SHA256 digest *)
 val sha256 : Pdfio.input -> string
 
-(** SHA344 digest *)
+(** SHA384 digest *)
 val sha384 : Pdfio.input -> string
 
 (** SHA512 digest *)

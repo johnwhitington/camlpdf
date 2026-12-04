@@ -32,7 +32,7 @@ val string_of_tokens : t list -> string
 (** Lex a single token from a [Pdfio.input]. *)
 val lex_single : (Pdfio.input -> t)
 
-(** Lex all the token in a [Pdfio.input]. *)
+(** Lex all the tokens in a [Pdfio.input]. *)
 val lex : (Pdfio.input -> t list)
 
 (** Lex all the tokens from a string. *)

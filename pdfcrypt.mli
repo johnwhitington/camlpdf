@@ -35,7 +35,7 @@ which was decrypted using the user password and owner password from the
 original encrypted file and the same permissions and encryption parameters. *)
 val recrypt_pdf : ?renumber:bool -> Pdf.t -> string -> Pdf.t
 
-(** Encrypt a PDF documnent, using 40 bit encryption, with given user and
+(** Encrypt a PDF document, using 40 bit encryption, with given user and
 owner passwords. *)
 val encrypt_pdf_40bit : string -> string -> permission list -> Pdf.t -> Pdf.t
 

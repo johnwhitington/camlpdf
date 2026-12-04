@@ -37,7 +37,7 @@ exception DecodeNotSupported of string
 (** {2 Encoding} *)
 
 (** Encode a PDF stream with an encoding. [im] is the path to imagemagick (only
-    for CCITTG4) If [only_if_smaller] is true, the stream remains uncompressed
+    for CCITTG4). If [only_if_smaller] is true, the stream remains uncompressed
     if compression would make it bigger. [predictor] and [predictor_columns]
     describe any predictor to be used. *)
 val encode_pdfstream : Pdf.t -> encoding -> ?im:string -> ?only_if_smaller:bool -> ?predictor:predictor -> ?predictor_columns:int -> Pdf.pdfobject -> unit

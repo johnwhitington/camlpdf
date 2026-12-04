@@ -2,7 +2,7 @@
 
 (** Merge PDF files. [merge_pdfs retain_numbering remove_duplicate_fonts
     ?process_struct_trees ?add_toplevel_document names pdfs ranges] will merge
-    the given PDFs. if [retain_numbering] is true, page labels are retained. If
+    the given PDFs. If [retain_numbering] is true, page labels are retained. If
     [remove_duplicate_fonts] is true, duplicate fonts are detected and
     coalesced. If [process_struct_trees] is true (default false), structure
     trees are trimmed and merged. If [add_toplevel_document] is also true
