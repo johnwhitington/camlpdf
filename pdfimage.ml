@@ -526,7 +526,7 @@ let get_image_24bpp pdf resources stream =
                         | Some (Pdfspace.Lab _) | None -> false
                         | Some (Pdfspace.ICCBased {Pdfspace.icc_range = r}) ->
                             let ok = ref true in
-                              Array.iteri (fun i x -> if x <> (if i mod 2 = 0 then 0. else 1.) then ok := false) r;
+                              Array.iter (fun x -> if x < 0. || x > 1. then ok := false) r;
                               !ok
                         | Some _ -> true
                       in
