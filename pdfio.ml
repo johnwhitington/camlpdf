@@ -249,7 +249,7 @@ let input_of_stream ?(source = "bytes") s =
     let ssize = bytes_size !(s.data) in
       let input_int () =
         let r =
-          if s.pos > ssize - 1 then no_more else bget_unsafe !(s.data) s.pos
+          if s.pos < 0 || s.pos > ssize - 1 then no_more else bget_unsafe !(s.data) s.pos
         in
           s.pos <- s.pos + 1;
           r
@@ -339,6 +339,7 @@ written. *)
 let output_of_bytes s =
   let highest_written = ref 0 in
     let output_int i =
+      if s.pos < 0 then raise (Failure "output_of_bytes: negative position") else
       if s.pos > bytes_size !(s.data) - 1
         then
           let newstream = mkbytes (max 1 (s.pos * 2)) in
@@ -375,7 +376,7 @@ let input_output_of_bytes l =
     (output_of_bytes {data = data; pos = 0}, data)
 
 let extract_bytes_from_input_output o data =
-  let len = o.pos_out () in
+  let len = max 0 (min (o.pos_out ()) (bytes_size !data)) in
     let b = mkbytes len in
       for x = 0 to len - 1 do bset_unsafe b x (bget_unsafe !data x) done;
       b
