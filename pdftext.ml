@@ -1064,8 +1064,15 @@ let charcode_extractor_of_font_real ?(debug=false) font =
               iter
                 (fun (charcode, utf16be_str) -> Printf.printf "/ToUnicode entry %i --> %s\n" charcode utf16be_str)
                 parsed;
+            (* Skip individual malformed entries (e.g lone surrogates, as
+            produced by Tesseract's <0000> <FFFF> <0000> bfrange) rather than
+            abandoning the whole table. *)
             let reversed =
-              map (fun (charcode, s) -> (codepoints_of_utf16be s, charcode)) parsed
+              option_map
+                (fun (charcode, s) ->
+                   try Some (codepoints_of_utf16be s, charcode) with
+                     Invalid_argument _ -> None)
+                parsed
             in
             hashtable_of_dictionary reversed, true
         with
