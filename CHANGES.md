@@ -6,7 +6,12 @@
 - Fix decoding of UTF-16 surrogate pairs (thanks Alain Frisch)
 - Pdfutil.fleprint now prints to stderr rather than stdout
 - Pdfutil.manyunique and Pdfutil.splitinto reject invalid arguments
-- Sundry fixes to Pdftext text extraction
+- Better glyph names when extracting text via ToUnicode CMaps, and charcode
+  lookup for glyphs outside the Adobe Glyph List (e.g ZapfDingbats)
+- Fix misspelt glyph names /dotlessi and /bracketrightex in built-in encodings
+- Use built-in encodings of standard 14 fonts in text extraction
+- Respect /Differences when finding charcodes; reverse_table_of_encoding
+  no longer includes replaced glyph names
 
 ## 2.9.3 (October 2026)
 
