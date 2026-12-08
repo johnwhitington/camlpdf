@@ -278,6 +278,7 @@ let input_of_bytes ?(source = "bytes") b =
 (* Create input functions from a string *)
 let input_of_string ?(source = "string") s =
  let pos = ref 0 in
+ let offset = ref 0 in
    let input_char () =
      if !pos < 0 then failwith "string input_char: attempt to be before beginning" else
      if !pos > String.length s - 1
@@ -293,9 +294,12 @@ let input_of_string ?(source = "string") s =
          end
    in
      {pos_in =
-        (fun () -> !pos);
+        (fun () -> !pos - !offset);
       seek_in =
-        (fun p -> if p < 0 then failwith "string seek_in: seek before beginning"; pos := p);
+        (fun p ->
+           let p = p + !offset in
+             if p < 0 then failwith "string seek_in: seek before beginning";
+             pos := p);
       input_char =
         (fun () -> input_char ());
       input_byte =
@@ -315,7 +319,7 @@ let input_of_string ?(source = "string") s =
       in_channel_length =
         String.length s;
       set_offset =
-        (fun _ -> ());
+        (fun o -> if !offset = 0 then offset := o);
       caml_channel =
         None;
       source =
@@ -461,6 +465,12 @@ let read_lines i =
     with
       End_of_file -> rev !ls
 
+(* Read a byte for [setinit] and [setinit_string], raising [End_of_file] at the
+end of the input, as [really_input] does for a channel. *)
+let input_byte_or_eof i =
+  let b = i.input_byte () in
+    if b = no_more then raise End_of_file else b
+
 let setinit i s o l =
   if l = 0 then () else
   let max = bytes_size s - 1
@@ -470,11 +480,11 @@ let setinit i s o l =
       | Short s ->
           begin match i.caml_channel with
           | None ->
-              for x = o to o + l - 1 do Bytes.unsafe_set s x (Char.unsafe_chr (i.input_byte ())) done
+              for x = o to o + l - 1 do Bytes.unsafe_set s x (Char.unsafe_chr (input_byte_or_eof i)) done
           | Some ch -> really_input ch s o l
           end
       | Long s ->
-          for x = o to o + l - 1 do bigarray_unsafe_set s x (i.input_byte ()) done
+          for x = o to o + l - 1 do bigarray_unsafe_set s x (input_byte_or_eof i) done
 
 let setinit_string i s o l =
   if l = 0 then () else
@@ -485,7 +495,7 @@ let setinit_string i s o l =
       | Some ch ->
           really_input ch s o l
       | None ->
-          for x = o to o + l - 1 do Bytes.unsafe_set s x (Char.unsafe_chr (i.input_byte ())) done
+          for x = o to o + l - 1 do Bytes.unsafe_set s x (Char.unsafe_chr (input_byte_or_eof i)) done
 
 let bytes_of_input i o l =
   i.seek_in o;
