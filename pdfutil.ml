@@ -892,6 +892,17 @@ let select n l =
     Invalid_argument _ (*"drop"*)
   | Failure _ (*"hd"*) -> raise (Invalid_argument "Pdfutil.select")
 
+(* Select several elements: [map (fun n -> select n l) ns], but O(length l + length ns) rather than
+O(length l * length ns). Raises the same exception as [select] on a bad index. *)
+let select_many ns l =
+  let a = Array.of_list l in
+    map
+      (fun n ->
+         if n < 1 || n > Array.length a
+           then raise (Invalid_argument "Pdfutil.select")
+           else Array.unsafe_get a (n - 1))
+      ns
+
 (* Replace the nth element of a list (first is element 1) *)
 let rec replace_number_inner prev n e = function
   | [] -> rev prev

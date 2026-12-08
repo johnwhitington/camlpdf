@@ -289,6 +289,10 @@ val splitat : int list -> 'a list -> 'a list list
 [Invalid_argument] if the number is out-of-range. *)
 val select : int -> 'a list -> 'a
 
+(** [select_many ns l] is [map (fun n -> select n l) ns], but linear rather
+than quadratic. Raises the same exception as [select] on a bad index. *)
+val select_many : int list -> 'a list -> 'a list
+
 (** [replace n x xs] replaces the [n]th element of the list [xs] with [x] (the first is element 1) *)
 val replace_number : int -> 'a -> 'a list -> 'a list
 

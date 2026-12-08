@@ -129,6 +129,13 @@ let merge_namedicts pdf pdfs =
             (* Return the new pdf, and the new dictionary. *)
             Pdf.addobj pdf newdict
 
+(* A hash table from an association list, preserving the semantics of
+[Pdfutil.lookup]: where a key occurs more than once, the first binding wins. *)
+let first_match_table pairs =
+  let t = Hashtbl.create (length pairs * 2 + 1) in
+    iter (fun (k, v) -> if not (Hashtbl.mem t k) then Hashtbl.add t k v) pairs;
+    t
+
 (* Merge the bookmarks in the pdfs and ranges, adding to the new pdf. changes
 is oldpageobjnum, newpageobjnum pairs. *)
 let merge_bookmarks changes pdfs ranges pdf =
@@ -153,18 +160,21 @@ let merge_bookmarks changes pdfs ranges pdf =
         in
           oldstyle @ newstyle
     in
-    let process_mark oldnums changes mark = 
+    let dest_nametree = first_match_table dest_nametree in
+    (* oldnums: set of old page object numbers. changes: old -> new.
+    changes_rev: new -> old. All as hash tables, built once per input PDF. *)
+    let process_mark oldnums changes changes_rev mark = 
       let rec pageobjectnumber_of_target t =
         let pagenumber_of_target_string s =
           (*Printf.printf "merge_bookmarks: found string %s in action\n" s;*)
           (* Look up in /Dest name tree. Then /D is the destionation. Read it and recurse. *)
-          begin match lookup s dest_nametree with
+          begin match Hashtbl.find_opt dest_nametree s with
           | Some dest ->
               begin match Pdf.lookup_direct pdf "/D" dest with
               | Some dest ->
                   let r = pageobjectnumber_of_target (Pdfdest.read_destination pdf dest) in
                     (*Printf.printf "Is new page object number %i\n" r;*)
-                    begin match lookup r (map (fun (x, y) -> (y, x)) changes) with
+                    begin match Hashtbl.find_opt changes_rev r with
                     | Some old -> (*Printf.printf "Which was old page obj number %i\n" old;*) old
                     | None -> r
                     end
@@ -197,7 +207,7 @@ let merge_bookmarks changes pdfs ranges pdf =
       in
         let objnum = pageobjectnumber_of_target mark.Pdfmarks.target in
           (*Printf.printf "Considering objnum %i for inclusion...\n" objnum;*)
-          if mem objnum oldnums || mark.Pdfmarks.target = Pdfdest.NullDestination (* If this bookmark is to be included... *)
+          if Hashtbl.mem oldnums objnum || mark.Pdfmarks.target = Pdfdest.NullDestination (* If this bookmark is to be included... *)
             then
               let change_target_destinationpage target n =
                 let change_targetpage = function
@@ -224,7 +234,7 @@ let merge_bookmarks changes pdfs ranges pdf =
                   {mark with Pdfmarks.target =
                      if mark.Pdfmarks.target = Pdfdest.NullDestination
                        then Pdfdest.NullDestination
-                       else change_target_destinationpage mark.Pdfmarks.target (lookup_failnull objnum changes)}
+                       else change_target_destinationpage mark.Pdfmarks.target (Hashtbl.find changes objnum)}
            else
              None
       in
@@ -236,9 +246,15 @@ let merge_bookmarks changes pdfs ranges pdf =
                 (* Pass just the oldnums / changes in question. This is a fix
                 for when a single file is multiply included without renumbering
                 for efficiency. *)
-                option_map
-                  (process_mark (take !oldnums (length range)) (take !changes (length range)))
-                  marks
+                let these_changes = take !changes (length range) in
+                let oldnums_set = hashset_of_list (take !oldnums (length range))
+                and changes_tbl = first_match_table these_changes
+                and changes_rev_tbl =
+                  first_match_table (map (fun (x, y) -> (y, x)) these_changes)
+                in
+                  option_map
+                    (process_mark oldnums_set changes_tbl changes_rev_tbl)
+                    marks
               in
                 (* Remove (length range) things from the beginning of !oldnums
                 / !changes.  This allows the function to work properly when a
@@ -542,11 +558,7 @@ let merge_pdfs retain_numbering do_remove_duplicate_fonts ?(process_struct_trees
     let major', minor' = max_version_number pdfs in
       let pagelists = map Pdfpage.pages_of_pagetree pdfs
       in let pdf = Pdf.empty () in
-        let select_pages range pagelist =
-          let pages = ref [] in
-            iter (fun n -> pages =| select n pagelist) range;
-            rev !pages
-        in
+        let select_pages range pagelist = select_many range pagelist in
   let pages = flatten (map2 select_pages ranges pagelists) in
     iter (Pdf.objiter (fun k v -> ignore (Pdf.addobj_given_num pdf (k, v)))) pdfs;
     let pdf, pagetree_num = Pdfpage.add_pagetree pages pdf in
@@ -605,9 +617,7 @@ let merge_pdfs retain_numbering do_remove_duplicate_fonts ?(process_struct_trees
       (* To sort out annotations etc. *)
       let old_page_numbers =
         let select_page_numbers range pageobjnums =
-          let pages = ref [] in
-            iter (fun n -> pages =| select n pageobjnums) range;
-            rev !pages
+          select_many range pageobjnums
         in
           flatten (map2 select_page_numbers ranges (map Pdf.page_reference_numbers pdfs))
       in let new_page_numbers =

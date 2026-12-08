@@ -1250,7 +1250,7 @@ let pdf_of_pages ?(retain_numbering = false) ?(process_struct_tree = false) base
             with
               _ -> []
           in
-            let objnumbers = map (function i -> select i page_numbers) range in
+            let objnumbers = select_many range page_numbers in
             let old_pagetree_root_num =
               match Pdf.lookup_direct basepdf "/Root" pdf.Pdf.trailerdict with
               | Some (Pdf.Dictionary d) ->
@@ -1271,6 +1271,7 @@ let pdf_of_pages ?(retain_numbering = false) ?(process_struct_tree = false) base
             PDF. It will link, via /Parent entries etc, to the new page tree. To do
             this, we remove all objects with /Type /Page or /Type /Pages. The other
             places that null can appear, in destinations and so on, are ok, we think. *)
+            let objnumbers_set = hashset_of_list objnumbers in
             Pdf.objiter
               (fun i o ->
                 match o with
@@ -1278,7 +1279,7 @@ let pdf_of_pages ?(retain_numbering = false) ?(process_struct_tree = false) base
                     begin match lookup "/Type" d with
                     | Some (Pdf.Name ("/Pages")) -> Pdf.removeobj pdf i
                     | Some (Pdf.Name ("/Page")) ->
-                        if not (mem i objnumbers) then Pdf.removeobj pdf i
+                        if not (Hashtbl.mem objnumbers_set i) then Pdf.removeobj pdf i
                     | _ -> ()
                     end
                 | _ -> ())

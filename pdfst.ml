@@ -26,10 +26,23 @@ let endpage = ref (fun _ -> 0)
    immediately after making the copied PDF. *)
 let trim_structure_tree pdf range =
   let page_objnums_to_remove =
-    let objnums = Pdf.page_reference_numbers pdf in
-      map (fun x -> List.nth objnums (x - 1)) (setminus (ilist 1 (!endpage pdf)) range)
+    (* Same result and order as
+       [map (fun x -> List.nth objnums (x - 1)) (setminus (ilist 1 (!endpage pdf)) range)]
+       but linear rather than quadratic. *)
+    let objnums = Array.of_list (Pdf.page_reference_numbers pdf)
+    and in_range = hashset_of_list range
+    and r = ref [] in
+      iter
+        (fun x ->
+           if not (Hashtbl.mem in_range x) then
+             if x - 1 >= Array.length objnums
+               then raise (Failure "nth")
+               else r := objnums.(x - 1)::!r)
+        (ilist 1 (!endpage pdf));
+      !r
   in
     if page_objnums_to_remove = [] then () else
+    let to_remove = hashset_of_list page_objnums_to_remove in
     (* Calculate initial deletions - any object with /Pg not in range. *)
     let del = ref [] in
       Pdf.objiter 
@@ -38,7 +51,7 @@ let trim_structure_tree pdf range =
            | Pdf.Dictionary d ->
                begin match List.assoc_opt "/Pg" d with
                | Some (Pdf.Indirect i) ->
-                   if mem i page_objnums_to_remove then del := n::!del
+                   if Hashtbl.mem to_remove i then del := n::!del
                | _ -> ()
                end
            | _ -> ())
@@ -65,8 +78,8 @@ let trim_structure_tree pdf range =
                      (* b) not be an object reference dictionary or marked content reference dictionary referencing a /Pg which is to be deleted *)
                      (* c) not be an object reference dictionary with a /Obj which is a deleted page *)
                      begin match Pdf.indirect_number pdf "/Pg" (Pdf.Indirect i), Pdf.indirect_number pdf "/Obj" (Pdf.Indirect i) with
-                     | Some i, _ when mem i page_objnums_to_remove -> false
-                     | _, Some i when mem i page_objnums_to_remove -> false
+                     | Some i, _ when Hashtbl.mem to_remove i -> false
+                     | _, Some i when Hashtbl.mem to_remove i -> false
                      | _ -> true
                      end
                  | _ -> true
