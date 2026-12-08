@@ -466,9 +466,7 @@ let lex_malformed_stream_data i =
       let pos = find_endstream i in (* returns first char of endstream *)
         i.seek_in curr;
         let arr = mkbytes (pos - curr) in
-          for x = 0 to bytes_size arr - 1 do
-            bset_unsafe arr x (i.input_byte ())
-          done;
+          setinit i arr 0 (bytes_size arr);
           LexStream (Pdf.Got arr)
   with
     e ->

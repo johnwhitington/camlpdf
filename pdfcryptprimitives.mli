@@ -31,6 +31,15 @@ val sha384 : Pdfio.input -> string
 (** SHA512 digest *)
 val sha512 : Pdfio.input -> string
 
+(** SHA256 digest of a string *)
+val sha256_string : string -> string
+
+(** SHA384 digest of a string *)
+val sha384_string : string -> string
+
+(** SHA512 digest of a string *)
+val sha512_string : string -> string
+
 (** Types of encryption *)
 type encryption = 
   | ARC4 of int * int

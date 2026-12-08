@@ -215,10 +215,7 @@ let rec read_colourspace pdf resources = function
                 | _ -> raise (Pdf.PDFError "Indexed/Inconsistent")
                 end
             | Pdf.String s ->
-                let data = mkbytes (String.length s) in
-                  for x = 0 to bytes_size data - 1 do
-                    bset data x (int_of_char s.[x])
-                  done;
+                let data = bytes_of_string s in
                   begin match get_basic_table_colourspace bse with
                   | DeviceRGB | CalRGB _ | Lab _ -> mktable_rgb data
                     (* FIXME: Same comment as above *)

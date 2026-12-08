@@ -531,10 +531,7 @@ let lex_inline_image pdf resources i =
             with
             | None | Some (Pdf.Array []) ->
                 begin try let data = mkbytes bytes in
-                  if bytes > 0 then
-                    for x = 0 to bytes_size data - 1 do
-                      bset_unsafe data x (i.input_byte ());
-                    done;
+                  if bytes > 0 then setinit i data 0 bytes;
                   data
                 with
                 | e -> Pdfe.log (Printexc.to_string e); raise e
@@ -878,19 +875,7 @@ split over several streams, which must be concatenated at the lexeme level. *)
 
 (* Concatenate bytess, padding with whitespace *)
 let concat_bytess ss =
-  let total_length = sum (map bytes_size ss) in
-    let s' = mkbytes (total_length + length ss) in
-      let p = ref 0 in
-        iter
-          (fun s ->
-             for x = 0 to bytes_size s - 1 do
-               bset_unsafe s' !p (bget_unsafe s x);
-               incr p
-             done;
-             bset_unsafe s' !p (int_of_char ' ');
-             incr p)
-          ss;
-        s'
+  Pdfio.concat_bytes ~sep:(int_of_char ' ') ss
 
 let parse_single_stream pdf resources stream =
   let i = input_of_bytes stream in
@@ -945,11 +930,8 @@ let stream_of_lexemes (oplists : lexeme list list) =
             while !strings <> [] do
               let str = hd !strings in
                 let l = String.length str in
-                  if l > 0 then
-                    for n = 0 to l - 1 do
-                      bset_unsafe s !pos (int_of_char str.[n]);
-                      incr pos
-                    done;
+                  blit_string_to_bytes str 0 s !pos l;
+                  pos := !pos + l;
                   strings := tl !strings
             done;
             s

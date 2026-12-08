@@ -59,9 +59,7 @@ let crypt key data =
 
 let _ = Random.self_init ()
 
-(* Pad the input data (RFC2898, PKCS #5), then encrypt using a 16 byte AES
-cipher in cipher block chaining mode, with a random initialisation vector, which
-is stored as the first 16 bytes of the result. *)
+(* Random initialisation vector *)
 let ran255 () =
   Random.int 255
 
@@ -71,48 +69,6 @@ let mkiv () =
        r (); r (); r (); r ();
        r (); r (); r (); r ();
        r (); r (); r (); r () |]
-
-(* Build blocks for encryption, including padding. *)
-let get_blocks data =
-  let l = bytes_size data in
-    let fullblocks =
-      if l < 16 then [] else
-        let blocks = ref [] in
-          for x = 0 to l / 16 - 1 do
-            blocks =|
-              let a = Array.make 16 0 in
-                for y = 0 to 15 do
-                  Array.set a y (bget data (x * 16 + y))
-                done;
-                a
-          done;
-          rev !blocks
-    in let lastblock =
-      let getlast n =
-        if n = 0 then [] else
-          let bytes = ref [] in
-            for x = 0 to n - 1 do
-              bytes =| bget data (l - 1 - x)
-            done;
-            !bytes
-      in let pad n =
-        many n n
-      in
-        let overflow = l mod 16 in
-          Array.of_list (getlast overflow @ pad (16 - overflow))
-    in
-      fullblocks @ [lastblock]
-
-(* Flatten a list of blocks into a bytes *)
-let bytes_of_blocks blocks =
-  let len = 16 * length blocks in
-    let s = mkbytes len
-    in let p = ref 0 in
-      iter
-        (fun a ->
-          Array.iter (fun v -> bset s !p v; incr p) a)
-        blocks;
-      s
 
 (* These two functions strip the padding from a stream once it's been decoded.*)
 let get_padding s =
@@ -135,108 +91,100 @@ let cutshort s =
       | None -> s
       | Some padding ->
           let s' = mkbytes (bytes_size s - padding) in
-            for x = 0 to bytes_size s' - 1 do
-              bset s' x (bget s x)
-            done;
+            blit_bytes s 0 s' 0 (bytes_size s');
             s'
+
+(* The input to block decryption must be a whole number of blocks. *)
+let check_blocks n =
+  if n mod 16 <> 0 then raise (Invalid_argument "index out of bounds")
 
 (* Decrypt data *)
 let aes_decrypt_data ?(remove_padding = true) nk key data =
   let key = key_expansion_decrypt nk key in
   let len = bytes_size data in
     if len <= 16 then mkbytes 0 else
-      let output = mkbytes (len - 16)
-      and prev_ciphertext = mkbytes 16 in
-        for x = 0 to 15 do
-          bset prev_ciphertext x (bget data x)
-        done;
-        let pos = ref 16 in
-          while !pos < len do
-            let i = Bytes.make 16 ' '
-            and o = Bytes.make 16 ' ' in
-              for x = 0 to 15 do
-                Bytes.set i x (char_of_int (bget data (x + !pos)))
+      begin
+        check_blocks len;
+        let src = Bytes.create len in
+          blit_bytes_to_caml_bytes data 0 src 0 len;
+          let o = Bytes.create (len - 16) in
+            (* Block n of the output is the decryption of block n + 1 of the
+               input, xored with block n of the input (the previous
+               ciphertext, or the IV). *)
+            let pos = ref 0 in
+              while !pos < len - 16 do
+                aes_decrypt key src (!pos + 16) o !pos;
+                pos += 16
               done;
-              aes_decrypt key i 0 o 0;
-              for x = 0 to 15 do
-                bset output (x + !pos - 16) (int_of_char (Bytes.get o x))
+              for x = 0 to len - 17 do
+                Bytes.unsafe_set o x
+                  (Char.unsafe_chr
+                    (int_of_char (Bytes.unsafe_get o x) lxor int_of_char (Bytes.unsafe_get src x)))
               done;
-              for x = 0 to 15 do
-                bset
-                  output
-                  (x + !pos - 16)
-                  (bget
-                    prev_ciphertext x lxor bget output (x + !pos - 16));
-                bset prev_ciphertext x (bget data (x + !pos))
-              done;
-              pos += 16
-          done;
-          if remove_padding then cutshort output else output
+              let output = bytes_of_caml_bytes o in
+                if remove_padding then cutshort output else output
+      end
 
 (* With ECB instead. Data on input must be a multiple of 16. *)
 let aes_decrypt_data_ecb ?(remove_padding = true) nk key data =
   let key = key_expansion_decrypt nk key in
     let size = bytes_size data in
       if size = 0 then mkbytes 0 else
-        let output = mkbytes size
-        and pos = ref 0 in
-          while !pos < size do
-            let i = Bytes.make 16 ' '
-            and o = Bytes.make 16 ' ' in
-              for x = 0 to 15 do
-                Bytes.set i x
-                  (char_of_int (bget data (x + !pos)))
-              done;
-              aes_decrypt key i 0 o 0;
-              for x = 0 to 15 do
-                bset output (x + !pos) (int_of_char (Bytes.get o x))
-              done;
-              pos += 16
-          done;
-          (if remove_padding then cutshort else ident) output
+        begin
+          check_blocks size;
+          let src = Bytes.create size in
+            blit_bytes_to_caml_bytes data 0 src 0 size;
+            let o = Bytes.create size in
+              let pos = ref 0 in
+                while !pos < size do
+                  aes_decrypt key src !pos o !pos;
+                  pos += 16
+                done;
+                (if remove_padding then cutshort else ident) (bytes_of_caml_bytes o)
+        end
 
-(* Encrypt data *)
+(* Pad the input data (RFC2898, PKCS #5), then encrypt using a 16 byte AES
+cipher in cipher block chaining mode. The initialisation vector [firstblock] is
+stored as the first 16 bytes of the result. *)
 let aes_encrypt_data ?(firstblock = mkiv ()) nk key data =
+  if Array.length firstblock <> 16 then raise (Invalid_argument "aes_encrypt_data: bad IV length");
   let key = key_expansion nk key in
-  let outblocks = ref [] in
-    let prev_ciphertext = ref firstblock in
-      iter
-        (fun block ->
-          let ciphertext =
-            let src =
-              let a = array_map2 (lxor) block !prev_ciphertext in
-              Bytes.init (Array.length a) (fun i -> Char.chr a.(i))
-            and dst = Bytes.make 16 ' ' in
-            aes_encrypt key src 0 dst 0;
-            Array.init (Bytes.length dst)
-              (fun i -> int_of_char (Bytes.get dst i))
-          in
-            prev_ciphertext := ciphertext;
-            outblocks =| ciphertext)
-        (get_blocks data);
-        bytes_of_blocks (firstblock::rev !outblocks)
+  let l = bytes_size data in
+  let nblocks = l / 16 + 1 in
+  let plain = Bytes.make (nblocks * 16) (Char.unsafe_chr (16 - l mod 16)) in
+    blit_bytes_to_caml_bytes data 0 plain 0 l;
+    let out = Bytes.create ((nblocks + 1) * 16) in
+      Array.iteri (fun x v -> Bytes.set out x (Char.unsafe_chr v)) firstblock;
+      (* Block n of the plaintext is xored with block n of the output (the IV or
+         the previous ciphertext) and encrypted into block n + 1 of the output. *)
+      for b = 0 to nblocks - 1 do
+        let p = b * 16 in
+          for x = p to p + 15 do
+            Bytes.unsafe_set plain x
+              (Char.unsafe_chr
+                (int_of_char (Bytes.unsafe_get plain x) lxor int_of_char (Bytes.unsafe_get out x)))
+          done;
+          aes_encrypt key plain p out (p + 16)
+      done;
+      bytes_of_caml_bytes out
 
 (* With ECB instead. Input length is multiple of 16. *)
 let aes_encrypt_data_ecb nk key data =
   let key = key_expansion nk key in
     let size = bytes_size data in
       if size = 0 then mkbytes 0 else
-        let output = mkbytes size
-        and pos = ref 0 in
-          while !pos < size do
-            let i = Bytes.make 16 ' '
-            and o = Bytes.make 16 ' ' in
-              for x = 0 to 15 do
-                Bytes.set i x
-                  (char_of_int (bget data (x + !pos)))
-              done;
-              aes_encrypt key i 0 o 0;
-              for x = 0 to 15 do
-                bset output (x + !pos) (int_of_char (Bytes.get o x))
-              done;
-              pos += 16
-          done;
-          output
+        begin
+          check_blocks size;
+          let src = Bytes.create size in
+            blit_bytes_to_caml_bytes data 0 src 0 size;
+            let o = Bytes.create size in
+              let pos = ref 0 in
+                while !pos < size do
+                  aes_encrypt key src !pos o !pos;
+                  pos += 16
+                done;
+                bytes_of_caml_bytes o
+        end
 
 let string_of_input i =
   let b = Buffer.create 100 in
@@ -258,6 +206,12 @@ let sha384 i =
 
 let sha512 i =
   sha_512 (string_of_input i)
+
+let sha256_string = sha_256
+
+let sha384_string = sha_384
+
+let sha512_string = sha_512
 
 (* Given an object number, generation number, input key and key length in bits,
 apply Algorithm 3.1 from the PDF Reference manual to obtain the hash to be used

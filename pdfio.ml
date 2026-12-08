@@ -69,6 +69,64 @@ let bget_unsafe s n =
   | Short s -> int_of_char (Bytes.unsafe_get s n)
   | Long s -> bigarray_unsafe_get s n
 
+(* Copy len bytes from src at srcoff to dst at dstoff. Bounds are checked. *)
+let blit_bytes src srcoff dst dstoff len =
+  if len < 0 || srcoff < 0 || dstoff < 0
+  || srcoff > bytes_size src - len || dstoff > bytes_size dst - len
+    then raise (Invalid_argument "Pdfio.blit_bytes")
+  else
+    match src, dst with
+    | Short s, Short d -> Bytes.blit s srcoff d dstoff len
+    | Long s, Long d ->
+        if len > 0 then
+          Bigarray.Array1.blit
+            (Bigarray.Array1.sub s srcoff len) (Bigarray.Array1.sub d dstoff len)
+    | _ ->
+        for x = 0 to len - 1 do
+          bset_unsafe dst (dstoff + x) (bget_unsafe src (srcoff + x))
+        done
+
+(* Copy len bytes from string src at srcoff to dst at dstoff. Bounds are checked. *)
+let blit_string_to_bytes src srcoff dst dstoff len =
+  if len < 0 || srcoff < 0 || dstoff < 0
+  || srcoff > String.length src - len || dstoff > bytes_size dst - len
+    then raise (Invalid_argument "Pdfio.blit_string_to_bytes")
+  else
+    match dst with
+    | Short d -> Bytes.blit_string src srcoff d dstoff len
+    | Long d ->
+        for x = 0 to len - 1 do
+          bigarray_unsafe_set d (dstoff + x) (int_of_char (String.unsafe_get src (srcoff + x)))
+        done
+
+(* Copy len bytes from src at srcoff to caml bytes dst at dstoff. Bounds are checked. *)
+let blit_bytes_to_caml_bytes src srcoff dst dstoff len =
+  if len < 0 || srcoff < 0 || dstoff < 0
+  || srcoff > bytes_size src - len || dstoff > Bytes.length dst - len
+    then raise (Invalid_argument "Pdfio.blit_bytes_to_caml_bytes")
+  else
+    match src with
+    | Short s -> Bytes.blit s srcoff dst dstoff len
+    | Long s ->
+        for x = 0 to len - 1 do
+          Bytes.unsafe_set dst (dstoff + x) (Char.unsafe_chr (bigarray_unsafe_get s (srcoff + x)))
+        done
+
+(* Concatenate a list of bytes, with an optional separator byte after each one. *)
+let concat_bytes ?sep ss =
+  let total = List.fold_left (fun a s -> a + bytes_size s) 0 ss in
+  let total = match sep with None -> total | Some _ -> total + List.length ss in
+  let out = mkbytes total in
+  let p = ref 0 in
+    List.iter
+      (fun s ->
+         let l = bytes_size s in
+           blit_bytes s 0 out !p l;
+           p := !p + l;
+           match sep with None -> () | Some c -> bset_unsafe out !p c; incr p)
+      ss;
+    out
+
 (* For lexing / parsing byte streams, keep the position. Starts at zero. *)
 type stream =
   {mutable pos : int;
@@ -76,7 +134,9 @@ type stream =
 
 (* Fill a stream with a value. *)
 let fillbytes v s =
-  for x = 0 to bytes_size s - 1 do bset_unsafe s x v done
+  match s with
+  | Short b -> Bytes.fill b 0 (Bytes.length b) (Char.unsafe_chr v)
+  | Long b -> Bigarray.Array1.fill b v
 
 let print_bytes s =
   if bytes_size s > 0 then
@@ -98,12 +158,14 @@ let bytes_of_string s =
 
 let bytes_of_caml_bytes s =
   let l = Bytes.length s in
-    let stream = mkbytes l in
-      if l > 0 then
-        for k = 0 to l - 1 do
-          bset_unsafe stream k (int_of_char (Bytes.unsafe_get s k))
-        done;
-      stream
+    match mkbytes l with
+    | Short b -> Bytes.blit s 0 b 0 l; Short b
+    | stream ->
+        if l > 0 then
+          for k = 0 to l - 1 do
+            bset_unsafe stream k (int_of_char (Bytes.unsafe_get s k))
+          done;
+        stream
 
 (* Make a byte stream from an integer list. *)
 let bytes_of_list l =
@@ -140,12 +202,15 @@ let bytes_of_arraylist l =
       output
 
 let string_of_bytes s =
-  let l = bytes_size s in
-    let buf = Buffer.create l in
-      for x = 0 to l - 1 do
-        Buffer.add_char buf (Char.unsafe_chr (bget_unsafe s x))
-      done;
-      Buffer.contents buf
+  match s with
+  | Short b -> Bytes.to_string b
+  | Long _ ->
+      let l = bytes_size s in
+        let buf = Bytes.create l in
+          for x = 0 to l - 1 do
+            Bytes.unsafe_set buf x (Char.unsafe_chr (bget_unsafe s x))
+          done;
+          Bytes.unsafe_to_string buf
 
 
 let bytes_of_int_array a =
@@ -166,10 +231,7 @@ let int_array_of_bytes s =
 let copybytes s =
   let l = bytes_size s in
     let s' = mkbytes l in
-      if l > 0 then
-        for k = 0 to l - 1 do
-          bset_unsafe s' k (bget_unsafe s k)
-        done;
+      blit_bytes s 0 s' 0 l;
       s'
 
 let int_array_of_string s =
@@ -213,7 +275,8 @@ type input =
    in_channel_length : pos;
    set_offset : pos -> unit;
    caml_channel : in_channel option;
-   source : string}
+   source : string;
+   input_bytes : bytes -> int -> int -> unit}
 
 (* A general type for output functions, allowing parameterisation as above. *)
 type output =
@@ -223,7 +286,12 @@ type output =
    output_byte : int -> unit;
    output_string : string -> unit;
    out_caml_channel : out_channel option;
-   out_channel_length : unit -> pos}
+   out_channel_length : unit -> pos;
+   output_bytes : bytes -> int -> int -> unit}
+
+(* Check that o, l describe a valid range of b. *)
+let check_range name b o l =
+  if o < 0 || l < 0 || o > bytes_size b - l then raise (Invalid_argument name)
 
 (* Create input functions from a channel. *)
 let input_of_channel ?(source = "channel") ch =
@@ -241,7 +309,24 @@ let input_of_channel ?(source = "channel") ch =
      set_offset =
        (fun o -> if !offset = 0 then offset := o);
      caml_channel = Some ch;
-     source = source}
+     source = source;
+     input_bytes =
+       (fun b o l ->
+          check_range "Pdfio.input_bytes" b o l;
+          match b with
+          | Short s -> really_input ch s o l
+          | Long d ->
+              let chunk = 65536 in
+              let buf = Bytes.create (min l chunk) in
+              let pos = ref o in
+                while !pos < o + l do
+                  let n = min chunk (o + l - !pos) in
+                    really_input ch buf 0 n;
+                    for x = 0 to n - 1 do
+                      bigarray_unsafe_set d (!pos + x) (int_of_char (Bytes.unsafe_get buf x))
+                    done;
+                    pos := !pos + n
+                done)}
 
 (* Create input functions from a. *)
 let input_of_stream ?(source = "bytes") s =
@@ -269,7 +354,18 @@ let input_of_stream ?(source = "bytes") s =
          set_offset =
            (fun o -> if !offset = 0 then offset := o);
          caml_channel = None;
-         source = source}
+         source = source;
+         input_bytes =
+           (fun b o l ->
+              (* As if by l calls to input_int: positions outside the data
+                 give no_more, stored as 255. *)
+              check_range "Pdfio.input_bytes" b o l;
+              let first = max 0 s.pos and last = min ssize (s.pos + l) in
+                if first > s.pos || last < s.pos + l then
+                  for x = o to o + l - 1 do bset_unsafe b x no_more done;
+                if last > first then
+                  blit_bytes !(s.data) first b (o + first - s.pos) (last - first);
+                s.pos <- s.pos + l)}
 
 (* Create input functions from a Pdfio.bytes *)
 let input_of_bytes ?(source = "bytes") b =
@@ -319,7 +415,18 @@ let input_of_string ?(source = "string") s =
       caml_channel =
         None;
       source =
-        source}
+        source;
+      input_bytes =
+        (fun b o' l ->
+           check_range "Pdfio.input_bytes" b o' l;
+           if l > 0 then
+             begin
+               if !pos < 0 then failwith "string input_bytes: attempt to be before beginning";
+               let avail = max 0 (min l (String.length s - !pos)) in
+                 if avail > 0 then blit_string_to_bytes s !pos b o' avail;
+                 for x = o' + avail to o' + l - 1 do bset_unsafe b x no_more done;
+                 pos := !pos + l
+             end)}
 
 (* Output functions over channels *)
 let output_of_channel ch =
@@ -329,7 +436,22 @@ let output_of_channel ch =
    output_byte = output_byte ch;
    output_string = output_string ch;
    out_caml_channel = Some ch;
-   out_channel_length = (fun () -> out_channel_length ch)}
+   out_channel_length = (fun () -> out_channel_length ch);
+   output_bytes =
+     (fun b o l ->
+        check_range "Pdfio.output_bytes" b o l;
+        match b with
+        | Short s -> output ch s o l
+        | Long _ ->
+            let chunk = 65536 in
+            let buf = Bytes.create (min l chunk) in
+            let pos = ref o in
+              while !pos < o + l do
+                let n = min chunk (o + l - !pos) in
+                  blit_bytes_to_caml_bytes b !pos buf 0 n;
+                  output ch buf 0 n;
+                  pos := !pos + n
+              done)}
 
 (* Output functions over streams. If data is written past the end of a stream,
 we extend the stream to that point plus one-third of that (new) size. Note that
@@ -338,23 +460,32 @@ junk in the extended section and will be longer than that which has been
 written. *)
 let output_of_bytes s =
   let highest_written = ref 0 in
+    (* Make sure positions up to and including [last] exist. *)
+    let grow last =
+      let old = !(s.data) in
+        let newstream = mkbytes (max 1 (last * 2)) in
+          blit_bytes old 0 newstream 0 (bytes_size old);
+          s.data := newstream
+    in
     let output_int i =
       if s.pos < 0 then raise (Failure "output_of_bytes: negative position") else
-      if s.pos > bytes_size !(s.data) - 1
-        then
-          let newstream = mkbytes (max 1 (s.pos * 2)) in
-            for x = 0 to bytes_size !(s.data) - 1 do
-              bset_unsafe newstream x (bget_unsafe !(s.data) x)
-            done;
-            bset_unsafe newstream s.pos i;
-            highest_written := max !highest_written s.pos;
-            s.pos <- s.pos + 1;
-            s.data := newstream
-        else
+        begin
+          if s.pos > bytes_size !(s.data) - 1 then grow s.pos;
+          highest_written := max !highest_written s.pos;
+          bset_unsafe !(s.data) s.pos i;
+          s.pos <- s.pos + 1
+        end
+    in
+    let output_string str =
+      let l = String.length str in
+        if l > 0 then
           begin
-            highest_written := max !highest_written s.pos;
-            bset_unsafe !(s.data) s.pos i;
-            s.pos <- s.pos + 1
+            if s.pos < 0 then raise (Failure "output_of_bytes: negative position");
+            let last = s.pos + l - 1 in
+              if last > bytes_size !(s.data) - 1 then grow last;
+              blit_string_to_bytes str 0 !(s.data) s.pos l;
+              highest_written := max !highest_written last;
+              s.pos <- s.pos + l
           end
     in
       {pos_out =
@@ -364,12 +495,24 @@ let output_of_bytes s =
        output_char =
          (fun c -> output_int (int_of_char c));
        output_string =
-         String.iter (function c -> output_int (int_of_char c));
+         output_string;
        output_byte =
          output_int;
        out_caml_channel = None;
        out_channel_length =
-         (fun () -> !highest_written + 1)}
+         (fun () -> !highest_written + 1);
+       output_bytes =
+         (fun b o l ->
+            check_range "Pdfio.output_bytes" b o l;
+            if l > 0 then
+              begin
+                if s.pos < 0 then raise (Failure "output_of_bytes: negative position");
+                let last = s.pos + l - 1 in
+                  if last > bytes_size !(s.data) - 1 then grow last;
+                  blit_bytes b o !(s.data) s.pos l;
+                  highest_written := max !highest_written last;
+                  s.pos <- s.pos + l
+              end)}
 
 let input_output_of_bytes l =
   let data = ref (mkbytes l) in
@@ -378,7 +521,7 @@ let input_output_of_bytes l =
 let extract_bytes_from_input_output o data =
   let len = max 0 (min (o.pos_out ()) (bytes_size !data)) in
     let b = mkbytes len in
-      for x = 0 to len - 1 do bset_unsafe b x (bget_unsafe !data x) done;
+      blit_bytes !data 0 b 0 len;
       b
 
 (* Nudge forward one character. *)
@@ -410,11 +553,16 @@ let peek_byte i =
 
 (* Make a bytes of an input channel. *)
 let bytes_of_input_channel ch =
-  let fi = input_of_channel ch in
-    let size = fi.in_channel_length in
-      let s = mkbytes size in
+  let size = in_channel_length ch in
+    match mkbytes size with
+    | Short b ->
+        begin try really_input ch b 0 size with
+          End_of_file -> failwith "channel length inconsistent"
+        end;
+        Short b
+    | s ->
         for x = 1 to size do
-          match fi.input_byte () with
+          match try input_byte ch with End_of_file -> no_more with
           | b when b = no_more -> failwith "channel length inconsistent"
           | b -> bset_unsafe s (x - 1) b
         done;
@@ -426,9 +574,16 @@ let bytes_to_output_channel ch data =
   | Short caml_bytes ->
       output_string ch (Obj.magic caml_bytes : string)
   | Long _ as data ->
-      for x = 1 to bytes_size data do
-        output_byte ch (bget_unsafe data (x - 1))
-      done
+      let l = bytes_size data in
+      let chunk = 65536 in
+      let buf = Bytes.create (min l chunk) in
+      let pos = ref 0 in
+        while !pos < l do
+          let n = min chunk (l - !pos) in
+            blit_bytes_to_caml_bytes data !pos buf 0 n;
+            output ch buf 0 n;
+            pos := !pos + n
+        done
 
 (* Like Stdlib.read_line *) 
 let b = Buffer.create 256
@@ -466,26 +621,14 @@ let setinit i s o l =
   let max = bytes_size s - 1
   and last = o + l - 1 in
     if o > max || o < 0 || last < 0 || last > max then raise (Failure "setinit") else
-      match s with
-      | Short s ->
-          begin match i.caml_channel with
-          | None ->
-              for x = o to o + l - 1 do Bytes.unsafe_set s x (Char.unsafe_chr (i.input_byte ())) done
-          | Some ch -> really_input ch s o l
-          end
-      | Long s ->
-          for x = o to o + l - 1 do bigarray_unsafe_set s x (i.input_byte ()) done
+      i.input_bytes s o l
 
 let setinit_string i s o l =
   if l = 0 then () else
   let max = Bytes.length s - 1
   and last = o + l - 1 in
     if o > max || o < 0 || last < 0 || last > max then raise (Failure "setinit_string") else
-      match i.caml_channel with
-      | Some ch ->
-          really_input ch s o l
-      | None ->
-          for x = o to o + l - 1 do Bytes.unsafe_set s x (Char.unsafe_chr (i.input_byte ())) done
+      i.input_bytes (Short s) o l
 
 let bytes_of_input i o l =
   i.seek_in o;
@@ -504,14 +647,7 @@ let getinit i s o l =
   let max = bytes_size s - 1
   and last = o + l - 1 in
     if o > max || o < 0 || last < 0 || last > max then raise (Failure "getinit") else
-      match s with
-      | Short s ->
-          begin match i.out_caml_channel with
-          | None -> for x = o to o + l - 1 do i.output_byte (int_of_char (Bytes.unsafe_get s x)) done
-          | Some ch -> output ch s o l
-          end
-      | Long s ->
-          for x = o to o + l - 1 do i.output_byte (bigarray_unsafe_get s x) done
+      i.output_bytes s o l
 
 (* The type of bit (MSB first) streams. *)
 type bitstream =

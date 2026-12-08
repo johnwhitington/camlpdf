@@ -2,6 +2,12 @@
 
 (* {2 Types} *)
 
+(** An alias to OCaml built-in [bytes] type. *)
+type caml_bytes = bytes
+
+(** The type of fast to access but possibly very large arrays of bytes. *)
+type bytes
+
 (** An input. 
 
 - Calling [pos_in ()] will give the current position (i.e the index of the next byte to be read) in the range zero to the length of the channel minus one.
@@ -12,6 +18,7 @@
 - [set_offset] shifts the channel so positions run from offset to channel_length + offset - 1 instead of 0 to channel_length - 1.
 - [caml_channel] is the underlying OCaml channel (if any) of the input.
 - [source] is a string used to indicate the original source of the data, for debugging purposes.
+- [input_bytes b o l] reads [l] bytes into [b] starting at offset [o], advancing the position by [l]. It behaves as [l] calls to [input_byte], except that an input based on an OCaml channel raises [End_of_file] if the input runs out. Inputs not based on channels give 255 for each byte past the end of input. Raises [Invalid_argument] if [o] and [l] do not describe a valid range of [b].
 
 *)
 type input =
@@ -22,7 +29,8 @@ type input =
    in_channel_length : int;
    set_offset : int -> unit;
    caml_channel : in_channel option;
-   source : string}
+   source : string;
+   input_bytes : bytes -> int -> int -> unit}
 
 (** An output.
 
@@ -33,6 +41,7 @@ type input =
 - [output_string] writes a string as a sequence of bytes
 - [out_caml_channel] holds the OCaml channel this output is based on, if any
 - [out_channel_length ()] gives the current length of the output channel
+- [output_bytes b o l] writes [l] bytes from [b] starting at offset [o], as [l] calls to [output_byte] would. Raises [Invalid_argument] if [o] and [l] do not describe a valid range of [b].
 
 *)
 type output =
@@ -42,16 +51,11 @@ type output =
    output_byte : int -> unit;
    output_string : string -> unit;
    out_caml_channel : out_channel option;
-   out_channel_length : unit -> int}
+   out_channel_length : unit -> int;
+   output_bytes : bytes -> int -> int -> unit}
 
 (** A distinguished byte value indicating "no more input" *)
 val no_more : int
-
-(** An alias to OCaml built-in [bytes] type. *)
-type caml_bytes = bytes
-
-(** The type of fast to access but possibly very large arrays of bytes. *)
-type bytes
 
 (** {2 Building inputs} *)
 
@@ -197,6 +201,25 @@ val charlist_of_bytes : bytes -> char list
 
 (** Copy bytes. *)
 val copybytes : bytes -> bytes
+
+(** [blit_bytes src srcoff dst dstoff len] copies [len] bytes from [src]
+starting at [srcoff] to [dst] starting at [dstoff]. Raises
+[Invalid_argument] if out of bounds. *)
+val blit_bytes : bytes -> int -> bytes -> int -> int -> unit
+
+(** [blit_string_to_bytes src srcoff dst dstoff len] copies [len] characters
+from string [src] starting at [srcoff] to [dst] starting at [dstoff]. Raises
+[Invalid_argument] if out of bounds. *)
+val blit_string_to_bytes : string -> int -> bytes -> int -> int -> unit
+
+(** [blit_bytes_to_caml_bytes src srcoff dst dstoff len] copies [len] bytes
+from [src] starting at [srcoff] to OCaml bytes [dst] starting at [dstoff].
+Raises [Invalid_argument] if out of bounds. *)
+val blit_bytes_to_caml_bytes : bytes -> int -> caml_bytes -> int -> int -> unit
+
+(** Concatenate a list of bytes. If [sep] is given, that byte is written after
+each one. *)
+val concat_bytes : ?sep:int -> bytes list -> bytes
 
 (** Write a bytes to an output channel *)
 val bytes_to_output_channel : out_channel -> bytes -> unit

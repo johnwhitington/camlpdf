@@ -194,13 +194,12 @@ let rec total_length n = function
 let bytes_of_strings_rev strings =
   let len = total_length 0 strings in
     let s = mkbytes len
-    and pos = ref (len - 1) in
+    and pos = ref len in
       iter
         (fun str ->
-           for x = String.length str - 1 downto 0 do
-             bset_unsafe s !pos (int_of_char (String.unsafe_get str x));
-             decr pos
-           done)
+           let l = String.length str in
+             pos := !pos - l;
+             blit_string_to_bytes str 0 s !pos l)
         strings;
       s
 
@@ -212,11 +211,8 @@ let flate_process f data =
       (fun buf ->
          let s = Bytes.length buf in
            let towrite = min (inlength - !pos) s in
-             for x = 0 to towrite - 1 do
-               Bytes.unsafe_set
-                 buf x (Char.unsafe_chr (bget_unsafe data !pos));
-                 incr pos
-             done;
+             blit_bytes_to_caml_bytes data !pos buf 0 towrite;
+             pos := !pos + towrite;
              towrite)
     and output =
       (fun buf length ->

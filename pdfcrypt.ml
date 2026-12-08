@@ -516,13 +516,12 @@ let shamix_cache = Hashtbl.create 16
 let shamix password udata s =
   try Hashtbl.find shamix_cache (password, udata, s) with
     Not_found ->
-      let i = input_of_string s in
       if !crypt_debug then
         begin
           flprint "Beginning of shamix\n Password is\n"; prs password; flprint "udata is\n";
           prs (match udata with None -> "" | Some x -> x);
         end;
-      let k = ref (Pdfcryptprimitives.sha256 i)
+      let k = ref (Pdfcryptprimitives.sha256_string s)
       and fin = ref false
       and round = ref 0
       and last_e = ref 0 in
@@ -542,9 +541,9 @@ let shamix password udata s =
               in
                 last_e := int_of_char e.[String.length e - 1];
                 k := (match mod3 e with
-                          0 -> Pdfcryptprimitives.sha256
-                        | 1 -> Pdfcryptprimitives.sha384
-                        | _ -> Pdfcryptprimitives.sha512) (Pdfio.input_of_string e);
+                          0 -> Pdfcryptprimitives.sha256_string
+                        | 1 -> Pdfcryptprimitives.sha384_string
+                        | _ -> Pdfcryptprimitives.sha512_string) e;
           fin := !round >= 64 && !last_e <= !round - 32
         done;
         let result = String.sub !k 0 32 in
@@ -570,8 +569,7 @@ let file_encryption_key_aesv3 ?digest iso utf8pw o oe u =
       | None ->
           let i =
             int_array_of_string
-            ((if iso then shamix utf8pw (Some u) else (fun x ->
-              Pdfcryptprimitives.sha256 (Pdfio.input_of_string x)))
+            ((if iso then shamix utf8pw (Some u) else Pdfcryptprimitives.sha256_string)
                 (String.concat "" [utf8pw; String.sub o 40 8; String.sub u 0 48]))
           in
             if Array.length i <> 32 then Pdfe.log (Printf.sprintf "file_encryption_key_aesv3 made length %i\n" (Array.length i));
@@ -584,8 +582,7 @@ let file_encryption_key_aesv3_user iso utf8pw u ue =
     Pdfcryptprimitives.aes_decrypt_data ~remove_padding:false
       8
       (int_array_of_string
-        ((if iso then shamix utf8pw None else (fun x ->
-          Pdfcryptprimitives.sha256 (Pdfio.input_of_string x)))
+        ((if iso then shamix utf8pw None else Pdfcryptprimitives.sha256_string)
          (String.concat "" [utf8pw; String.sub u 40 8])))
       (bytes_of_string (zero_iv ^ ue))
 
@@ -594,8 +591,7 @@ let authenticate_owner_password_aesv3 iso utf8pw u o =
   if String.length o < 48 || String.length u < 48 then
     raise (Pdf.PDFError "/O too short in authenticate_owner_password")
   else
-      (if iso then shamix utf8pw (Some u) else (fun x ->
-        Pdfcryptprimitives.sha256 (Pdfio.input_of_string x)))
+      (if iso then shamix utf8pw (Some u) else Pdfcryptprimitives.sha256_string)
       (String.concat "" [utf8pw; String.sub o 32 8; String.sub u 0 48])
     =
       String.sub o 0 32
@@ -603,8 +599,7 @@ let authenticate_owner_password_aesv3 iso utf8pw u o =
 (* Algorithm 3.11 - Authenticating the user password. *)
 let authenticate_user_password_aesv3 iso utf8pw u =
   if String.length u < 48 then raise (Pdf.PDFError "/U too short in authenticate_owner_password") else
-    (if iso then shamix utf8pw None else (fun x -> Pdfcryptprimitives.sha256
-    (Pdfio.input_of_string x)))
+    (if iso then shamix utf8pw None else Pdfcryptprimitives.sha256_string)
     (String.concat "" [utf8pw; String.sub u 32 8])
   = String.sub u 0 32
 
@@ -1047,7 +1042,7 @@ let perms_of_p ?digest iso encrypt_metadata p utf8pw o oe u =
 (* Algorithm 3.8. Returns u, ue. *)
 let make_ue iso file_encryption_key user_pw user_validation_salt user_key_salt =
   let hash =
-    if iso then shamix user_pw None else (fun x -> Pdfcryptprimitives.sha256 (Pdfio.input_of_string x))
+    if iso then shamix user_pw None else Pdfcryptprimitives.sha256_string
   in
   let u =
     String.concat
@@ -1064,7 +1059,7 @@ let make_ue iso file_encryption_key user_pw user_validation_salt user_key_salt =
 (* Algorithm 3.9 *)
 let make_oe iso file_encryption_key owner_pw owner_validation_salt owner_key_salt u =
   let hash =
-    if iso then shamix owner_pw (Some u) else (fun x -> Pdfcryptprimitives.sha256 (Pdfio.input_of_string x))
+    if iso then shamix owner_pw (Some u) else Pdfcryptprimitives.sha256_string
   in
     let o =
       String.concat
