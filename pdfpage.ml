@@ -795,11 +795,10 @@ let change_pages ?matrices ?changes change_references basepdf pages' =
                          end
                    | Some cs ->
                        (* Turn the 1-based serial numbers into page reference numbers *)
+                       let olds = Array.of_list old_page_numbers
+                       and news = Array.of_list new_page_numbers in
                        try
-                         map
-                           (fun (x, y) ->
-                            List.nth old_page_numbers (x - 1), List.nth new_page_numbers (y - 1))
-                         cs
+                         map (fun (x, y) -> olds.(x - 1), news.(y - 1)) cs
                        with
                          _ -> raise (Pdf.PDFError "change_pages: bad serial number")
                 in
@@ -1214,8 +1213,9 @@ let pdf_of_pages ?(retain_numbering = false) ?(process_struct_tree = false) base
       (* Find the last bookmark at firstindexlevel - 1, firstindexlevel -2 .... 0 and add them as prefixes *) 
       firstindexlevel -= 1;
       let got = ref [] in
+      let marks = Array.of_list marks in
       for n = !firstindex downto 0 do
-        let mark = List.nth marks n in
+        let mark = marks.(n) in
         (*Printf.printf "n = %i: %s\n" n mark.Pdfmarks.text;*)
         if !firstindexlevel > -1 then
           if mark.Pdfmarks.level = !firstindexlevel then
