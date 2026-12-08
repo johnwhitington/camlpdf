@@ -386,6 +386,214 @@ let decode_lzw early i =
 
 (* CCITT *)
 
+(* Code tables, as (code, length in bits), MSB first. The terminating codes are
+   for run lengths 0..63, the make-up codes for 64, 128, ... 2560. The make-up
+   codes from 1792 upwards are shared by white and black. *)
+
+let ccitt_white_term =
+  [|0x035,  8; 0x007,  6; 0x007,  4; 0x008,  4; 0x00b,  4; 0x00c,  4;
+    0x00e,  4; 0x00f,  4; 0x013,  5; 0x014,  5; 0x007,  5; 0x008,  5;
+    0x008,  6; 0x003,  6; 0x034,  6; 0x035,  6; 0x02a,  6; 0x02b,  6;
+    0x027,  7; 0x00c,  7; 0x008,  7; 0x017,  7; 0x003,  7; 0x004,  7;
+    0x028,  7; 0x02b,  7; 0x013,  7; 0x024,  7; 0x018,  7; 0x002,  8;
+    0x003,  8; 0x01a,  8; 0x01b,  8; 0x012,  8; 0x013,  8; 0x014,  8;
+    0x015,  8; 0x016,  8; 0x017,  8; 0x028,  8; 0x029,  8; 0x02a,  8;
+    0x02b,  8; 0x02c,  8; 0x02d,  8; 0x004,  8; 0x005,  8; 0x00a,  8;
+    0x00b,  8; 0x052,  8; 0x053,  8; 0x054,  8; 0x055,  8; 0x024,  8;
+    0x025,  8; 0x058,  8; 0x059,  8; 0x05a,  8; 0x05b,  8; 0x04a,  8;
+    0x04b,  8; 0x032,  8; 0x033,  8; 0x034,  8|]
+
+let ccitt_black_term =
+  [|0x037, 10; 0x002,  3; 0x003,  2; 0x002,  2; 0x003,  3; 0x003,  4;
+    0x002,  4; 0x003,  5; 0x005,  6; 0x004,  6; 0x004,  7; 0x005,  7;
+    0x007,  7; 0x004,  8; 0x007,  8; 0x018,  9; 0x017, 10; 0x018, 10;
+    0x008, 10; 0x067, 11; 0x068, 11; 0x06c, 11; 0x037, 11; 0x028, 11;
+    0x017, 11; 0x018, 11; 0x0ca, 12; 0x0cb, 12; 0x0cc, 12; 0x0cd, 12;
+    0x068, 12; 0x069, 12; 0x06a, 12; 0x06b, 12; 0x0d2, 12; 0x0d3, 12;
+    0x0d4, 12; 0x0d5, 12; 0x0d6, 12; 0x0d7, 12; 0x06c, 12; 0x06d, 12;
+    0x0da, 12; 0x0db, 12; 0x054, 12; 0x055, 12; 0x056, 12; 0x057, 12;
+    0x064, 12; 0x065, 12; 0x052, 12; 0x053, 12; 0x024, 12; 0x037, 12;
+    0x038, 12; 0x027, 12; 0x028, 12; 0x058, 12; 0x059, 12; 0x02b, 12;
+    0x02c, 12; 0x05a, 12; 0x066, 12; 0x067, 12|]
+
+let ccitt_white_makeup =
+  [|0x01b,  5; 0x012,  5; 0x017,  6; 0x037,  7; 0x036,  8; 0x037,  8;
+    0x064,  8; 0x065,  8; 0x068,  8; 0x067,  8; 0x0cc,  9; 0x0cd,  9;
+    0x0d2,  9; 0x0d3,  9; 0x0d4,  9; 0x0d5,  9; 0x0d6,  9; 0x0d7,  9;
+    0x0d8,  9; 0x0d9,  9; 0x0da,  9; 0x0db,  9; 0x098,  9; 0x099,  9;
+    0x09a,  9; 0x018,  6; 0x09b,  9; 0x008, 11; 0x00c, 11; 0x00d, 11;
+    0x012, 12; 0x013, 12; 0x014, 12; 0x015, 12; 0x016, 12; 0x017, 12;
+    0x01c, 12; 0x01d, 12; 0x01e, 12; 0x01f, 12|]
+
+let ccitt_black_makeup =
+  [|0x00f, 10; 0x0c8, 12; 0x0c9, 12; 0x05b, 12; 0x033, 12; 0x034, 12;
+    0x035, 12; 0x06c, 13; 0x06d, 13; 0x04a, 13; 0x04b, 13; 0x04c, 13;
+    0x04d, 13; 0x072, 13; 0x073, 13; 0x074, 13; 0x075, 13; 0x076, 13;
+    0x077, 13; 0x052, 13; 0x053, 13; 0x054, 13; 0x055, 13; 0x05a, 13;
+    0x05b, 13; 0x064, 13; 0x065, 13; 0x008, 11; 0x00c, 11; 0x00d, 11;
+    0x012, 12; 0x013, 12; 0x014, 12; 0x015, 12; 0x016, 12; 0x017, 12;
+    0x01c, 12; 0x01d, 12; 0x01e, 12; 0x01f, 12|]
+
+(* The end-of-line code, shared by white and black. *)
+let ccitt_eol = (0x001, 12)
+
+(* Fast MSB-first bit reader. It takes exactly one byte at a time from the
+   input, as needed, so the input is left just after the last byte used. This
+   matters for inline images. *)
+type ccitt_reader =
+  {rinput : input;
+   mutable racc : int;
+   mutable rbits : int}
+
+let ccitt_getbit r =
+  if r.rbits = 0 then
+    begin
+      let b = r.rinput.input_byte () in
+        if b = no_more then raise End_of_file;
+        r.racc <- b;
+        r.rbits <- 7;
+        b lsr 7
+    end
+  else
+    begin
+      r.rbits <- r.rbits - 1;
+      (r.racc lsr r.rbits) land 1
+    end
+
+(* Binary tries for decoding. Entry [2n + b] of the array is the result of
+   following bit [b] from node [n]: 0 means no such code, a positive number is
+   the next node, and a negative number [e] is a leaf for value [-e - 2]. The
+   root is node 0. *)
+let ccitt_make_trie codes =
+  let t = Array.make 4096 0 in
+  let next = ref 1 in
+    List.iter
+      (fun ((code, len), v) ->
+         let node = ref 0 in
+           for i = len - 1 downto 1 do
+             let slot = 2 * !node + (code lsr i) land 1 in
+               if t.(slot) > 0 then node := t.(slot) else
+               if t.(slot) < 0 then failwith "ccitt_make_trie" else
+                 begin t.(slot) <- !next; node := !next; incr next end
+           done;
+           let slot = 2 * !node + code land 1 in
+             if t.(slot) <> 0 then failwith "ccitt_make_trie";
+             t.(slot) <- -v - 2)
+      codes;
+    t
+
+(* Read a code with a trie. On an invalid code, we consume bits up to [maxlen]
+   before failing, so that running out of data is reported as End_of_file just
+   as it would be for a valid code. *)
+let ccitt_read_code t maxlen r =
+  let rec walk node consumed =
+    let e = Array.get t (2 * node + ccitt_getbit r) in
+      if e > 0 then walk e (consumed + 1)
+      else if e < 0 then -e - 2
+      else
+        begin
+          for _ = consumed + 2 to maxlen do ignore (ccitt_getbit r) done;
+          raise (Failure "bad CCITT code")
+        end
+  in
+    walk 0 0
+
+let ccitt_run_trie term makeup =
+  ccitt_make_trie
+    ((ccitt_eol, -1)
+     :: Array.to_list (Array.mapi (fun i c -> (c, i)) term)
+      @ Array.to_list (Array.mapi (fun i c -> (c, (i + 1) * 64)) makeup))
+
+let ccitt_white_trie = ccitt_run_trie ccitt_white_term ccitt_white_makeup
+
+let ccitt_black_trie = ccitt_run_trie ccitt_black_term ccitt_black_makeup
+
+(* Read a run length. A make-up code is followed by more codes. -1 means EOL. *)
+let rec ccitt_read_white r =
+  let v = ccitt_read_code ccitt_white_trie 12 r in
+    if v >= 64 then v + ccitt_read_white r else v
+
+let rec ccitt_read_black r =
+  let v = ccitt_read_code ccitt_black_trie 13 r in
+    if v >= 64 then v + ccitt_read_black r else v
+
+(* Group 4 modes. Vertical n is represented by 3 + n, so that 0..6 are the
+   vertical modes, with n = -3..3. *)
+let ccitt_horizontal = 7
+let ccitt_pass = 8
+let ccitt_uncompressed = 9
+let ccitt_eofb = 10
+
+let ccitt_mode_trie =
+  ccitt_make_trie
+    [(0x1, 1), 3; (0x3, 3), 2; (0x2, 3), 4; (0x1, 3), ccitt_horizontal;
+     (0x1, 4), ccitt_pass; (0x3, 6), 1; (0x2, 6), 5; (0x3, 7), 0; (0x2, 7), 6;
+     (0xf, 12), ccitt_uncompressed; (0x1, 12), ccitt_eofb]
+
+let ccitt_read_mode r =
+  match ccitt_read_code ccitt_mode_trie 12 r with
+  | m when m = ccitt_eofb ->
+      (* The second EOL of the EOFB *)
+      let v = ref 0 in
+        for _ = 1 to 12 do v := (!v lsl 1) lor ccitt_getbit r done;
+        if !v <> 1 then raise (Failure "Not a valid code on EOFB");
+        m
+  | m -> m
+
+(* A line, represented by its changing elements: the strictly increasing
+   positions at which the colour changes, the line starting white. Pixel p is
+   white if and only if an even number of changing elements are <= p. The
+   cursor speeds up lookups, which mostly move forward a little at a time. *)
+type ccitt_line =
+  {mutable trans : int array;
+   mutable ntrans : int;
+   mutable cursor : int}
+
+let ccitt_make_line c =
+  {trans = Array.make (c + 1) 0; ntrans = 0; cursor = 0}
+
+(* Move the cursor so that it is the number of changing elements <= p. *)
+let ccitt_seek l p =
+  let t = l.trans in
+    while l.cursor > 0 && Array.get t (l.cursor - 1) > p do l.cursor <- l.cursor - 1 done;
+    while l.cursor < l.ntrans && Array.get t l.cursor <= p do l.cursor <- l.cursor + 1 done
+
+(* First position >= p in a line of c pixels which is white (if [white]) or
+   black (if not), or c if there is none. *)
+let ccitt_firstcol l c p white =
+  if p >= c then p else
+    begin
+      ccitt_seek l p;
+      if (l.cursor land 1 = 0) = white then p
+      else if l.cursor < l.ntrans then Array.get l.trans l.cursor
+      else c
+    end
+
+(* First position > p in a line of c pixels at which the colour changes, or c. *)
+let ccitt_nextchange l c p =
+  if p >= c then c else
+    begin
+      ccitt_seek l p;
+      if l.cursor < l.ntrans then Array.get l.trans l.cursor else c
+    end
+
+(* Set bits [a, b) of buf, MSB first, to 1 (if [one]) or 0. *)
+let ccitt_setbits buf a b one =
+  if a < b then
+    let apply i m =
+      let x = Char.code (Bytes.get buf i) in
+        Bytes.set buf i (Char.chr (if one then x lor m else x land (lnot m) land 0xff))
+    in
+    let fa = a lsr 3 and fb = (b - 1) lsr 3 in
+    let headmask = 0xff lsr (a land 7) in
+    let tailmask = (0xff lsl (7 - (b - 1) land 7)) land 0xff in
+      if fa = fb then apply fa (headmask land tailmask) else
+        begin
+          apply fa headmask;
+          if fb - fa > 1 then Bytes.fill buf (fa + 1) (fb - fa - 1) (if one then '\255' else '\000');
+          apply fb tailmask
+        end
+
 (* Decode a CCITT-encoded stream. Parameter names:
  eol -- /EndOfLine
  eba -- /EncodedByteAlign
@@ -395,755 +603,203 @@ let decode_lzw early i =
  c -- /Columns
  r -- /Rows
 *)
-
-let rec write_white_code = function
-  | -1 -> [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 1]
-  | 0 -> [0; 0; 1; 1; 0; 1; 0; 1]
-  | 1 -> [0; 0; 0; 1; 1; 1]
-  | 2 -> [0; 1; 1; 1]
-  | 3 -> [1; 0; 0; 0]
-  | 4 -> [1; 0; 1; 1]
-  | 5 -> [1; 1; 0; 0]
-  | 6 -> [1; 1; 1; 0]
-  | 7 -> [1; 1; 1; 1]
-  | 8 -> [1; 0; 0; 1; 1]
-  | 9 -> [1; 0; 1; 0; 0]
-  | 10 -> [0; 0; 1; 1; 1]
-  | 11 -> [0; 1; 0; 0; 0]
-  | 12 -> [0; 0; 1; 0; 0; 0]
-  | 13 -> [0; 0; 0; 0; 1; 1]
-  | 14 -> [1; 1; 0; 1; 0; 0]
-  | 15 -> [1; 1; 0; 1; 0; 1]
-  | 16 -> [1; 0; 1; 0; 1; 0]
-  | 17 -> [1; 0; 1; 0; 1; 1]
-  | 18 -> [0; 1; 0; 0; 1; 1; 1]
-  | 19 -> [0; 0; 0; 1; 1; 0; 0]
-  | 20 -> [0; 0; 0; 1; 0; 0; 0]
-  | 21 -> [0; 0; 1; 0; 1; 1; 1]
-  | 22 -> [0; 0; 0; 0; 0; 1; 1]
-  | 23 -> [0; 0; 0; 0; 1; 0; 0]
-  | 24 -> [0; 1; 0; 1; 0; 0; 0]
-  | 25 -> [0; 1; 0; 1; 0; 1; 1]
-  | 26 -> [0; 0; 1; 0; 0; 1; 1]
-  | 27 -> [0; 1; 0; 0; 1; 0; 0]
-  | 28 -> [0; 0; 1; 1; 0; 0; 0]
-  | 29 -> [0; 0; 0; 0; 0; 0; 1; 0]
-  | 30 -> [0; 0; 0; 0; 0; 0; 1; 1]
-  | 31 -> [0; 0; 0; 1; 1; 0; 1; 0]
-  | 32 -> [0; 0; 0; 1; 1; 0; 1; 1]
-  | 33 -> [0; 0; 0; 1; 0; 0; 1; 0]
-  | 34 -> [0; 0; 0; 1; 0; 0; 1; 1]
-  | 35 -> [0; 0; 0; 1; 0; 1; 0; 0]
-  | 36 -> [0; 0; 0; 1; 0; 1; 0; 1]
-  | 37 -> [0; 0; 0; 1; 0; 1; 1; 0]
-  | 38 -> [0; 0; 0; 1; 0; 1; 1; 1]
-  | 39 -> [0; 0; 1; 0; 1; 0; 0; 0]
-  | 40 -> [0; 0; 1; 0; 1; 0; 0; 1]
-  | 41 -> [0; 0; 1; 0; 1; 0; 1; 0]
-  | 42 -> [0; 0; 1; 0; 1; 0; 1; 1]
-  | 43 -> [0; 0; 1; 0; 1; 1; 0; 0]
-  | 44 -> [0; 0; 1; 0; 1; 1; 0; 1]
-  | 45 -> [0; 0; 0; 0; 0; 1; 0; 0]
-  | 46 -> [0; 0; 0; 0; 0; 1; 0; 1]
-  | 47 -> [0; 0; 0; 0; 1; 0; 1; 0]
-  | 48 -> [0; 0; 0; 0; 1; 0; 1; 1]
-  | 49 -> [0; 1; 0; 1; 0; 0; 1; 0]
-  | 50 -> [0; 1; 0; 1; 0; 0; 1; 1]
-  | 51 -> [0; 1; 0; 1; 0; 1; 0; 0]
-  | 52 -> [0; 1; 0; 1; 0; 1; 0; 1]
-  | 53 -> [0; 0; 1; 0; 0; 1; 0; 0]
-  | 54 -> [0; 0; 1; 0; 0; 1; 0; 1]
-  | 55 -> [0; 1; 0; 1; 1; 0; 0; 0]
-  | 56 -> [0; 1; 0; 1; 1; 0; 0; 1]
-  | 57 -> [0; 1; 0; 1; 1; 0; 1; 0]
-  | 58 -> [0; 1; 0; 1; 1; 0; 1; 1]
-  | 59 -> [0; 1; 0; 0; 1; 0; 1; 0]
-  | 60 -> [0; 1; 0; 0; 1; 0; 1; 1]
-  | 61 -> [0; 0; 1; 1; 0; 0; 1; 0]
-  | 62 -> [0; 0; 1; 1; 0; 0; 1; 1]
-  | 63 -> [0; 0; 1; 1; 0; 1; 0; 0]
-  | n when n >= 2560 -> [0; 0; 0; 0; 0; 0; 0; 1; 1; 1; 1; 1] @ write_white_code (n - 2560)
-  | n when n >= 2496 -> [0; 0; 0; 0; 0; 0; 0; 1; 1; 1; 1; 0] @ write_white_code (n - 2496)
-  | n when n >= 2432 -> [0; 0; 0; 0; 0; 0; 0; 1; 1; 1; 0; 1] @ write_white_code (n - 2432)
-  | n when n >= 2368 -> [0; 0; 0; 0; 0; 0; 0; 1; 1; 1; 0; 0] @ write_white_code (n - 2368)
-  | n when n >= 2304 -> [0; 0; 0; 0; 0; 0; 0; 1; 0; 1; 1; 1] @ write_white_code (n - 2304)
-  | n when n >= 2240 -> [0; 0; 0; 0; 0; 0; 0; 1; 0; 1; 1; 0] @ write_white_code (n - 2240)
-  | n when n >= 2176 -> [0; 0; 0; 0; 0; 0; 0; 1; 0; 1; 0; 1] @ write_white_code (n - 2176)
-  | n when n >= 2112 -> [0; 0; 0; 0; 0; 0; 0; 1; 0; 1; 0; 0] @ write_white_code (n - 2112)
-  | n when n >= 2048 -> [0; 0; 0; 0; 0; 0; 0; 1; 0; 0; 1; 1] @ write_white_code (n - 2048)
-  | n when n >= 1984 -> [0; 0; 0; 0; 0; 0; 0; 1; 0; 0; 1; 0] @ write_white_code (n - 1984)
-  | n when n >= 1920 -> [0; 0; 0; 0; 0; 0; 0; 1; 1; 0; 1] @ write_white_code (n - 1920)
-  | n when n >= 1856 -> [0; 0; 0; 0; 0; 0; 0; 1; 1; 0; 0] @ write_white_code (n - 1856)
-  | n when n >= 1792 -> [0; 0; 0; 0; 0; 0; 0; 1; 0; 0; 0] @ write_white_code (n - 1792)
-  | n when n >= 1728 -> [0; 1; 0; 0; 1; 1; 0; 1; 1] @ write_white_code (n - 1728)
-  | n when n >= 1664 -> [0; 1; 1; 0; 0; 0] @ write_white_code (n - 1664)
-  | n when n >= 1600 -> [0; 1; 0; 0; 1; 1; 0; 1; 0] @ write_white_code (n - 1600)
-  | n when n >= 1536 -> [0; 1; 0; 0; 1; 1; 0; 0; 1] @ write_white_code (n - 1536)
-  | n when n >= 1472 -> [0; 1; 0; 0; 1; 1; 0; 0; 0] @ write_white_code (n - 1472)
-  | n when n >= 1408 -> [0; 1; 1; 0; 1; 1; 0; 1; 1] @ write_white_code (n - 1408)
-  | n when n >= 1344 -> [0; 1; 1; 0; 1; 1; 0; 1; 0] @ write_white_code (n - 1344)
-  | n when n >= 1280 -> [0; 1; 1; 0; 1; 1; 0; 0; 1] @ write_white_code (n - 1280)
-  | n when n >= 1216 -> [0; 1; 1; 0; 1; 1; 0; 0; 0] @ write_white_code (n - 1216)
-  | n when n >= 1152 -> [0; 1; 1; 0; 1; 0; 1; 1; 1] @ write_white_code (n - 1152)
-  | n when n >= 1088 -> [0; 1; 1; 0; 1; 0; 1; 1; 0] @ write_white_code (n - 1088)
-  | n when n >= 1024 -> [0; 1; 1; 0; 1; 0; 1; 0; 1] @ write_white_code (n - 1024)
-  | n when n >= 960 -> [0; 1; 1; 0; 1; 0; 1; 0; 0] @ write_white_code (n - 960)
-  | n when n >= 896 -> [0; 1; 1; 0; 1; 0; 0; 1; 1] @ write_white_code (n - 896)
-  | n when n >= 832 -> [0; 1; 1; 0; 1; 0; 0; 1; 0] @ write_white_code (n - 832)
-  | n when n >= 768 -> [0; 1; 1; 0; 0; 1; 1; 0; 1] @ write_white_code (n - 768)
-  | n when n >= 704 -> [0; 1; 1; 0; 0; 1; 1; 0; 0] @ write_white_code (n - 704)
-  | n when n >= 640 -> [0; 1; 1; 0; 0; 1; 1; 1] @ write_white_code (n - 640)
-  | n when n >= 576 -> [0; 1; 1; 0; 1; 0; 0; 0] @ write_white_code (n - 576)
-  | n when n >= 512 -> [0; 1; 1; 0; 0; 1; 0; 1] @ write_white_code (n - 512)
-  | n when n >= 448 -> [0; 1; 1; 0; 0; 1; 0; 0] @ write_white_code (n - 448)
-  | n when n >= 384 -> [0; 0; 1; 1; 0; 1; 1; 1] @ write_white_code (n - 384)
-  | n when n >= 320 -> [0; 0; 1; 1; 0; 1; 1; 0] @ write_white_code (n - 320)
-  | n when n >= 256 -> [0; 1; 1; 0; 1; 1; 1] @ write_white_code (n - 256)
-  | n when n >= 192 -> [0; 1; 0; 1; 1; 1] @ write_white_code (n - 192)
-  | n when n >= 128 -> [1; 0; 0; 1; 0] @ write_white_code (n - 128)
-  | n when n >= 64 -> [1; 1; 0; 1; 1] @ write_white_code (n - 64)
-  | _ -> raise (Pdf.PDFError "write_white_code: unknown")
-
-let rec write_black_code = function
-  | -1 -> [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 1]
-  | 0 -> [0; 0; 0; 0; 1; 1; 0; 1; 1; 1]
-  | 1 -> [0; 1; 0]
-  | 2 -> [1; 1]
-  | 3 -> [1; 0]
-  | 4 -> [0; 1; 1]
-  | 5 -> [0; 0; 1; 1]
-  | 6 -> [0; 0; 1; 0]
-  | 7 -> [0; 0; 0; 1; 1]
-  | 8 -> [0; 0; 0; 1; 0; 1]
-  | 9 -> [0; 0; 0; 1; 0; 0]
-  | 10 -> [0; 0; 0; 0; 1; 0; 0]
-  | 11 -> [0; 0; 0; 0; 1; 0; 1]
-  | 12 -> [0; 0; 0; 0; 1; 1; 1]
-  | 13 -> [0; 0; 0; 0; 0; 1; 0; 0]
-  | 14 -> [0; 0; 0; 0; 0; 1; 1; 1]
-  | 15 -> [0; 0; 0; 0; 1; 1; 0; 0; 0]
-  | 16 -> [0; 0; 0; 0; 0; 1; 0; 1; 1; 1]
-  | 17 -> [0; 0; 0; 0; 0; 1; 1; 0; 0; 0]
-  | 18 -> [0; 0; 0; 0; 0; 0; 1; 0; 0; 0]
-  | 19 -> [0; 0; 0; 0; 1; 1; 0; 0; 1; 1; 1]
-  | 20 -> [0; 0; 0; 0; 1; 1; 0; 1; 0; 0; 0]
-  | 21 -> [0; 0; 0; 0; 1; 1; 0; 1; 1; 0; 0]
-  | 22 -> [0; 0; 0; 0; 0; 1; 1; 0; 1; 1; 1]
-  | 23 -> [0; 0; 0; 0; 0; 1; 0; 1; 0; 0; 0]
-  | 24 -> [0; 0; 0; 0; 0; 0; 1; 0; 1; 1; 1]
-  | 25 -> [0; 0; 0; 0; 0; 0; 1; 1; 0; 0; 0]
-  | 26 -> [0; 0; 0; 0; 1; 1; 0; 0; 1; 0; 1; 0]
-  | 27 -> [0; 0; 0; 0; 1; 1; 0; 0; 1; 0; 1; 1]
-  | 28 -> [0; 0; 0; 0; 1; 1; 0; 0; 1; 1; 0; 0]
-  | 29 -> [0; 0; 0; 0; 1; 1; 0; 0; 1; 1; 0; 1]
-  | 30 -> [0; 0; 0; 0; 0; 1; 1; 0; 1; 0; 0; 0]
-  | 31 -> [0; 0; 0; 0; 0; 1; 1; 0; 1; 0; 0; 1]
-  | 32 -> [0; 0; 0; 0; 0; 1; 1; 0; 1; 0; 1; 0]
-  | 33 -> [0; 0; 0; 0; 0; 1; 1; 0; 1; 0; 1; 1]
-  | 34 -> [0; 0; 0; 0; 1; 1; 0; 1; 0; 0; 1; 0]
-  | 35 -> [0; 0; 0; 0; 1; 1; 0; 1; 0; 0; 1; 1]
-  | 36 -> [0; 0; 0; 0; 1; 1; 0; 1; 0; 1; 0; 0]
-  | 37 -> [0; 0; 0; 0; 1; 1; 0; 1; 0; 1; 0; 1]
-  | 38 -> [0; 0; 0; 0; 1; 1; 0; 1; 0; 1; 1; 0]
-  | 39 -> [0; 0; 0; 0; 1; 1; 0; 1; 0; 1; 1; 1]
-  | 40 -> [0; 0; 0; 0; 0; 1; 1; 0; 1; 1; 0; 0]
-  | 41 -> [0; 0; 0; 0; 0; 1; 1; 0; 1; 1; 0; 1]
-  | 42 -> [0; 0; 0; 0; 1; 1; 0; 1; 1; 0; 1; 0]
-  | 43 -> [0; 0; 0; 0; 1; 1; 0; 1; 1; 0; 1; 1]
-  | 44 -> [0; 0; 0; 0; 0; 1; 0; 1; 0; 1; 0; 0]
-  | 45 -> [0; 0; 0; 0; 0; 1; 0; 1; 0; 1; 0; 1]
-  | 46 -> [0; 0; 0; 0; 0; 1; 0; 1; 0; 1; 1; 0]
-  | 47 -> [0; 0; 0; 0; 0; 1; 0; 1; 0; 1; 1; 1]
-  | 48 -> [0; 0; 0; 0; 0; 1; 1; 0; 0; 1; 0; 0]
-  | 49 -> [0; 0; 0; 0; 0; 1; 1; 0; 0; 1; 0; 1]
-  | 50 -> [0; 0; 0; 0; 0; 1; 0; 1; 0; 0; 1; 0]
-  | 51 -> [0; 0; 0; 0; 0; 1; 0; 1; 0; 0; 1; 1]
-  | 52 -> [0; 0; 0; 0; 0; 0; 1; 0; 0; 1; 0; 0]
-  | 53 -> [0; 0; 0; 0; 0; 0; 1; 1; 0; 1; 1; 1]
-  | 54 -> [0; 0; 0; 0; 0; 0; 1; 1; 1; 0; 0; 0]
-  | 55 -> [0; 0; 0; 0; 0; 0; 1; 0; 0; 1; 1; 1]
-  | 56 -> [0; 0; 0; 0; 0; 0; 1; 0; 1; 0; 0; 0]
-  | 57 -> [0; 0; 0; 0; 0; 1; 0; 1; 1; 0; 0; 0]
-  | 58 -> [0; 0; 0; 0; 0; 1; 0; 1; 1; 0; 0; 1]
-  | 59 -> [0; 0; 0; 0; 0; 0; 1; 0; 1; 0; 1; 1]
-  | 60 -> [0; 0; 0; 0; 0; 0; 1; 0; 1; 1; 0; 0]
-  | 61 -> [0; 0; 0; 0; 0; 1; 0; 1; 1; 0; 1; 0]
-  | 62 -> [0; 0; 0; 0; 0; 1; 1; 0; 0; 1; 1; 0]
-  | 63 -> [0; 0; 0; 0; 0; 1; 1; 0; 0; 1; 1; 1]
-  | n when n >= 2560 -> [0; 0; 0; 0; 0; 0; 0; 1; 1; 1; 1; 1] @ write_black_code (n - 2560)
-  | n when n >= 2496 -> [0; 0; 0; 0; 0; 0; 0; 1; 1; 1; 1; 0] @ write_black_code (n - 2496)
-  | n when n >= 2432 -> [0; 0; 0; 0; 0; 0; 0; 1; 1; 1; 0; 1] @ write_black_code (n - 2432)
-  | n when n >= 2368 -> [0; 0; 0; 0; 0; 0; 0; 1; 1; 1; 0; 0] @ write_black_code (n - 2368)
-  | n when n >= 2304 -> [0; 0; 0; 0; 0; 0; 0; 1; 0; 1; 1; 1] @ write_black_code (n - 2304)
-  | n when n >= 2240 -> [0; 0; 0; 0; 0; 0; 0; 1; 0; 1; 1; 0] @ write_black_code (n - 2240)
-  | n when n >= 2176 -> [0; 0; 0; 0; 0; 0; 0; 1; 0; 1; 0; 1] @ write_black_code (n - 2176)
-  | n when n >= 2112 -> [0; 0; 0; 0; 0; 0; 0; 1; 0; 1; 0; 0] @ write_black_code (n - 2112)
-  | n when n >= 2048 -> [0; 0; 0; 0; 0; 0; 0; 1; 0; 0; 1; 1] @ write_black_code (n - 2048)
-  | n when n >= 1984 -> [0; 0; 0; 0; 0; 0; 0; 1; 0; 0; 1; 0] @ write_black_code (n - 1984)
-  | n when n >= 1920 -> [0; 0; 0; 0; 0; 0; 0; 1; 1; 0; 1] @ write_black_code (n - 1920)
-  | n when n >= 1856 -> [0; 0; 0; 0; 0; 0; 0; 1; 1; 0; 0] @ write_black_code (n - 1856)
-  | n when n >= 1792 -> [0; 0; 0; 0; 0; 0; 0; 1; 0; 0; 0] @ write_black_code (n - 1792)
-  | n when n >= 1728 -> [0; 0; 0; 0; 0; 0; 1; 1; 0; 0; 1; 0; 1] @ write_black_code (n - 1728)
-  | n when n >= 1664 -> [0; 0; 0; 0; 0; 0; 1; 1; 0; 0; 1; 0; 0] @ write_black_code (n - 1664)
-  | n when n >= 1600 -> [0; 0; 0; 0; 0; 0; 1; 0; 1; 1; 0; 1; 1] @ write_black_code (n - 1600)
-  | n when n >= 1536 -> [0; 0; 0; 0; 0; 0; 1; 0; 1; 1; 0; 1; 0] @ write_black_code (n - 1536)
-  | n when n >= 1472 -> [0; 0; 0; 0; 0; 0; 1; 0; 1; 0; 1; 0; 1] @ write_black_code (n - 1472)
-  | n when n >= 1408 -> [0; 0; 0; 0; 0; 0; 1; 0; 1; 0; 1; 0; 0] @ write_black_code (n - 1408)
-  | n when n >= 1344 -> [0; 0; 0; 0; 0; 0; 1; 0; 1; 0; 0; 1; 1] @ write_black_code (n - 1344)
-  | n when n >= 1280 -> [0; 0; 0; 0; 0; 0; 1; 0; 1; 0; 0; 1; 0] @ write_black_code (n - 1280)
-  | n when n >= 1216 -> [0; 0; 0; 0; 0; 0; 1; 1; 1; 0; 1; 1; 1] @ write_black_code (n - 1216)
-  | n when n >= 1152 -> [0; 0; 0; 0; 0; 0; 1; 1; 1; 0; 1; 1; 0] @ write_black_code (n - 1152)
-  | n when n >= 1088 -> [0; 0; 0; 0; 0; 0; 1; 1; 1; 0; 1; 0; 1] @ write_black_code (n - 1088)
-  | n when n >= 1024 -> [0; 0; 0; 0; 0; 0; 1; 1; 1; 0; 1; 0; 0] @ write_black_code (n - 1024)
-  | n when n >= 960 -> [0; 0; 0; 0; 0; 0; 1; 1; 1; 0; 0; 1; 1] @ write_black_code (n - 960)
-  | n when n >= 896 -> [0; 0; 0; 0; 0; 0; 1; 1; 1; 0; 0; 1; 0] @ write_black_code (n - 896)
-  | n when n >= 832 -> [0; 0; 0; 0; 0; 0; 1; 0; 0; 1; 1; 0; 1] @ write_black_code (n - 832)
-  | n when n >= 768 -> [0; 0; 0; 0; 0; 0; 1; 0; 0; 1; 1; 0; 0] @ write_black_code (n - 768)
-  | n when n >= 704 -> [0; 0; 0; 0; 0; 0; 1; 0; 0; 1; 0; 1; 1] @ write_black_code (n - 704)
-  | n when n >= 640 -> [0; 0; 0; 0; 0; 0; 1; 0; 0; 1; 0; 1; 0] @ write_black_code (n - 640)
-  | n when n >= 576 -> [0; 0; 0; 0; 0; 0; 1; 1; 0; 1; 1; 0; 1] @ write_black_code (n - 576)
-  | n when n >= 512 -> [0; 0; 0; 0; 0; 0; 1; 1; 0; 1; 1; 0; 0] @ write_black_code (n - 512)
-  | n when n >= 448 -> [0; 0; 0; 0; 0; 0; 1; 1; 0; 1; 0; 1] @ write_black_code (n - 448)
-  | n when n >= 384 -> [0; 0; 0; 0; 0; 0; 1; 1; 0; 1; 0; 0] @ write_black_code (n - 384)
-  | n when n >= 320 -> [0; 0; 0; 0; 0; 0; 1; 1; 0; 0; 1; 1] @ write_black_code (n - 320)
-  | n when n >= 256 -> [0; 0; 0; 0; 0; 1; 0; 1; 1; 0; 1; 1] @ write_black_code (n - 256)
-  | n when n >= 192 -> [0; 0; 0; 0; 1; 1; 0; 0; 1; 0; 0; 1] @ write_black_code (n - 192)
-  | n when n >= 128 -> [0; 0; 0; 0; 1; 1; 0; 0; 1; 0; 0; 0] @ write_black_code (n - 128)
-  | n when n >= 64 -> [0; 0; 0; 0; 0; 0; 1; 1; 1; 1] @  write_black_code (n - 64)
-  | _ -> raise (Pdf.PDFError "write_black_code: unknown")
-
-let rec read_white_code i =
-  let a = getbitint i in
-  let b = getbitint i in
-  let c = getbitint i in
-  let d = getbitint i in
-    match a, b, c, d with
-    | 0, 1, 1, 1 -> 2
-    | 1, 0, 0, 0 -> 3
-    | 1, 0, 1, 1 -> 4
-    | 1, 1, 0, 0 -> 5
-    | 1, 1, 1, 0 -> 6
-    | 1, 1, 1, 1 -> 7
-    | _ ->
-  let e = getbitint i in
-    match a, b, c, d, e with
-    | 1, 0, 0, 1, 1 -> 8
-    | 1, 0, 1, 0, 0 -> 9
-    | 0, 0, 1, 1, 1 -> 10
-    | 0, 1, 0, 0, 0 -> 11
-    | 1, 1, 0, 1, 1 -> 64 + read_white_code i
-    | 1, 0, 0, 1, 0 -> 128 + read_white_code i
-    | _ ->
-  let f = getbitint i in
-    match a, b, c, d, e, f with
-    | 0, 0, 0, 1, 1, 1 -> 1
-    | 0, 0, 1, 0, 0, 0 -> 12
-    | 0, 0, 0, 0, 1, 1 -> 13
-    | 1, 1, 0, 1, 0, 0 -> 14
-    | 1, 1, 0, 1, 0, 1 -> 15
-    | 1, 0, 1, 0, 1, 0 -> 16
-    | 1, 0, 1, 0, 1, 1 -> 17
-    | 0, 1, 0, 1, 1, 1 -> 192 + read_white_code i
-    | 0, 1, 1, 0, 0, 0 -> 1664 + read_white_code i
-    | _ ->
-  let g = getbitint i in
-    match a, b, c, d, e, f, g with
-    | 0, 1, 0, 0, 1, 1, 1 -> 18
-    | 0, 0, 0, 1, 1, 0, 0 -> 19
-    | 0, 0, 0, 1, 0, 0, 0 -> 20
-    | 0, 0, 1, 0, 1, 1, 1 -> 21
-    | 0, 0, 0, 0, 0, 1, 1 -> 22
-    | 0, 0, 0, 0, 1, 0, 0 -> 23
-    | 0, 1, 0, 1, 0, 0, 0 -> 24
-    | 0, 1, 0, 1, 0, 1, 1 -> 25
-    | 0, 0, 1, 0, 0, 1, 1 -> 26
-    | 0, 1, 0, 0, 1, 0, 0 -> 27
-    | 0, 0, 1, 1, 0, 0, 0 -> 28
-    | 0, 1, 1, 0, 1, 1, 1 -> 256 + read_white_code i
-    | _ ->
-  let h = getbitint i in
-    match a, b, c, d, e, f, g, h with
-    | 0, 0, 1, 1, 0, 1, 0, 1 -> 0
-    | 0, 0, 0, 0, 0, 0, 1, 0 -> 29
-    | 0, 0, 0, 0, 0, 0, 1, 1 -> 30
-    | 0, 0, 0, 1, 1, 0, 1, 0 -> 31
-    | 0, 0, 0, 1, 1, 0, 1, 1 -> 32
-    | 0, 0, 0, 1, 0, 0, 1, 0 -> 33
-    | 0, 0, 0, 1, 0, 0, 1, 1 -> 34
-    | 0, 0, 0, 1, 0, 1, 0, 0 -> 35
-    | 0, 0, 0, 1, 0, 1, 0, 1 -> 36
-    | 0, 0, 0, 1, 0, 1, 1, 0 -> 37
-    | 0, 0, 0, 1, 0, 1, 1, 1 -> 38
-    | 0, 0, 1, 0, 1, 0, 0, 0 -> 39
-    | 0, 0, 1, 0, 1, 0, 0, 1 -> 40
-    | 0, 0, 1, 0, 1, 0, 1, 0 -> 41
-    | 0, 0, 1, 0, 1, 0, 1, 1 -> 42
-    | 0, 0, 1, 0, 1, 1, 0, 0 -> 43
-    | 0, 0, 1, 0, 1, 1, 0, 1 -> 44
-    | 0, 0, 0, 0, 0, 1, 0, 0 -> 45
-    | 0, 0, 0, 0, 0, 1, 0, 1 -> 46
-    | 0, 0, 0, 0, 1, 0, 1, 0 -> 47
-    | 0, 0, 0, 0, 1, 0, 1, 1 -> 48
-    | 0, 1, 0, 1, 0, 0, 1, 0 -> 49
-    | 0, 1, 0, 1, 0, 0, 1, 1 -> 50
-    | 0, 1, 0, 1, 0, 1, 0, 0 -> 51
-    | 0, 1, 0, 1, 0, 1, 0, 1 -> 52
-    | 0, 0, 1, 0, 0, 1, 0, 0 -> 53
-    | 0, 0, 1, 0, 0, 1, 0, 1 -> 54
-    | 0, 1, 0, 1, 1, 0, 0, 0 -> 55
-    | 0, 1, 0, 1, 1, 0, 0, 1 -> 56
-    | 0, 1, 0, 1, 1, 0, 1, 0 -> 57
-    | 0, 1, 0, 1, 1, 0, 1, 1 -> 58
-    | 0, 1, 0, 0, 1, 0, 1, 0 -> 59
-    | 0, 1, 0, 0, 1, 0, 1, 1 -> 60
-    | 0, 0, 1, 1, 0, 0, 1, 0 -> 61
-    | 0, 0, 1, 1, 0, 0, 1, 1 -> 62
-    | 0, 0, 1, 1, 0, 1, 0, 0 -> 63
-    | 0, 0, 1, 1, 0, 1, 1, 0 -> 320 + read_white_code i
-    | 0, 0, 1, 1, 0, 1, 1, 1 -> 384 + read_white_code i
-    | 0, 1, 1, 0, 0, 1, 0, 0 -> 448 + read_white_code i
-    | 0, 1, 1, 0, 0, 1, 0, 1 -> 512 + read_white_code i
-    | 0, 1, 1, 0, 1, 0, 0, 0 -> 576 + read_white_code i
-    | 0, 1, 1, 0, 0, 1, 1, 1 -> 640 + read_white_code i
-    | _ ->
-  let j = getbitint i in
-    match a, b, c, d, e, f, g, h, j with
-    | 0, 1, 1, 0, 0, 1, 1, 0, 0 -> 704 + read_white_code i
-    | 0, 1, 1, 0, 0, 1, 1, 0, 1 -> 768 + read_white_code i
-    | 0, 1, 1, 0, 1, 0, 0, 1, 0 -> 832 + read_white_code i
-    | 0, 1, 1, 0, 1, 0, 0, 1, 1 -> 896 + read_white_code i
-    | 0, 1, 1, 0, 1, 0, 1, 0, 0 -> 960 + read_white_code i
-    | 0, 1, 1, 0, 1, 0, 1, 0, 1 -> 1024 + read_white_code i
-    | 0, 1, 1, 0, 1, 0, 1, 1, 0 -> 1088 + read_white_code i
-    | 0, 1, 1, 0, 1, 0, 1, 1, 1 -> 1152 + read_white_code i
-    | 0, 1, 1, 0, 1, 1, 0, 0, 0 -> 1216 + read_white_code i
-    | 0, 1, 1, 0, 1, 1, 0, 0, 1 -> 1280 + read_white_code i
-    | 0, 1, 1, 0, 1, 1, 0, 1, 0 -> 1344 + read_white_code i
-    | 0, 1, 1, 0, 1, 1, 0, 1, 1 -> 1408 + read_white_code i
-    | 0, 1, 0, 0, 1, 1, 0, 0, 0 -> 1472 + read_white_code i
-    | 0, 1, 0, 0, 1, 1, 0, 0, 1 -> 1536 + read_white_code i
-    | 0, 1, 0, 0, 1, 1, 0, 1, 0 -> 1600 + read_white_code i
-    | 0, 1, 0, 0, 1, 1, 0, 1, 1 -> 1728 + read_white_code i
-    | _ ->
-  let k = getbitint i in
-  let l = getbitint i in
-    match a, b, c, d, e, f, g, h, j, k, l with
-    | 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0 -> 1792 + read_white_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0 -> 1856 + read_white_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1 -> 1920 + read_white_code i
-    | _ ->
-  let m = getbitint i in
-    match a, b, c, d, e, f, g, h, j, k, l, m with
-    | 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 -> -1
-    | 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0 -> 1984 + read_white_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1 -> 2048 + read_white_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0 -> 2112 + read_white_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1 -> 2176 + read_white_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0 -> 2240 + read_white_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1 -> 2304 + read_white_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0 -> 2368 + read_white_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1 -> 2432 + read_white_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0 -> 2496 + read_white_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1 -> 2560 + read_white_code i
-    | _ -> raise (Failure "bad white code")
-
-let rec read_black_code i =
-  let a = getbitint i in
-  let b = getbitint i in
-    match a, b with
-    | 1, 1 -> 2
-    | 1, 0 -> 3
-    | _ ->
-  let c = getbitint i in
-    match a, b, c with
-    | 0, 1, 0 -> 1
-    | 0, 1, 1 -> 4
-    | _ ->
-  let d = getbitint i in
-    match a, b, c, d with
-    | 0, 0, 1, 1 -> 5
-    | 0, 0, 1, 0 -> 6
-    | _ ->
-  let e = getbitint i in
-    match a, b, c, d, e with
-    | 0, 0, 0, 1, 1 -> 7
-    | _ ->
-  let f = getbitint i in
-    match a, b, c, d, e, f with
-    | 0, 0, 0, 1, 0, 1 -> 8
-    | 0, 0, 0, 1, 0, 0 -> 9
-    | _ ->
-  let g = getbitint i in
-    match a, b, c, d, e, f, g with
-    | 0, 0, 0, 0, 1, 0, 0 -> 10
-    | 0, 0, 0, 0, 1, 0, 1 -> 11
-    | 0, 0, 0, 0, 1, 1, 1 -> 12
-    | _ ->
-  let h = getbitint i in
-    match a, b, c, d, e, f, g, h with
-    | 0, 0, 0, 0, 0, 1, 0, 0 -> 13
-    | 0, 0, 0, 0, 0, 1, 1, 1 -> 14
-    | _ ->
-  let j = getbitint i in
-    match a, b, c, d, e, f, g, h, j with
-    | 0, 0, 0, 0, 1, 1, 0, 0, 0 -> 15
-    | _ ->
-  let k = getbitint i in
-    match a, b, c, d, e, f, g, h, j, k with
-    | 0, 0, 0, 0, 1, 1, 0, 1, 1, 1 -> 0
-    | 0, 0, 0, 0, 0, 1, 0, 1, 1, 1 -> 16
-    | 0, 0, 0, 0, 0, 1, 1, 0, 0, 0 -> 17
-    | 0, 0, 0, 0, 0, 0, 1, 0, 0, 0 -> 18
-    | 0, 0, 0, 0, 0, 0, 1, 1, 1, 1 -> 64 + read_black_code i
-    | _ ->
-  let l = getbitint i in
-    match a, b, c, d, e, f, g, h, j, k, l with
-    | 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1 -> 19
-    | 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0 -> 20
-    | 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0 -> 21
-    | 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1 -> 22
-    | 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0 -> 23
-    | 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1 -> 24
-    | 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0 -> 25
-    | 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0 -> 1792 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0 -> 1856 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1 -> 1920 + read_black_code i
-    | _ ->
-  let m = getbitint i in
-    match a, b, c, d, e, f, g, h, j, k, l, m with
-    | 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 1, 0 -> 26
-    | 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 1, 1 -> 27
-    | 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0 -> 28
-    | 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1 -> 29
-    | 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0 -> 30
-    | 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 1 -> 31
-    | 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0 -> 32
-    | 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1 -> 33
-    | 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0 -> 34
-    | 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 1, 1 -> 35
-    | 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 0 -> 36
-    | 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1 -> 37
-    | 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1, 0 -> 38
-    | 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1, 1 -> 39
-    | 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0 -> 40
-    | 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 1 -> 41
-    | 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 0 -> 42
-    | 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 1 -> 43
-    | 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0 -> 44
-    | 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1 -> 45
-    | 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 1, 0 -> 46
-    | 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 1, 1 -> 47
-    | 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0 -> 48
-    | 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 1 -> 49
-    | 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0 -> 50
-    | 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1 -> 51
-    | 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0 -> 52
-    | 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1 -> 53
-    | 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0 -> 54
-    | 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 1 -> 55
-    | 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0 -> 56
-    | 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0 -> 57
-    | 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 0, 1 -> 58
-    | 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 1 -> 59
-    | 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 0 -> 60
-    | 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0 -> 61
-    | 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0 -> 62
-    | 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1 -> 63
-    | 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0 -> 128 + read_black_code i
-    | 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 1 -> 192 + read_black_code i
-    | 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 1 -> 256 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1 -> 320 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0 -> 384 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1 -> 448 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0 -> 1984 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1 -> 2048 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0 -> 2112 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1 -> 2176 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0 -> 2240 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1 -> 2304 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0 -> 2368 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1 -> 2432 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0 -> 2496 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1 -> 2560 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 -> -1
-    | _ ->
-  let n = getbitint i in
-    match a, b, c, d, e, f, g, h, j, k, l, m, n with
-    | 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0 -> 512 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 1 -> 576 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 0 -> 640 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 1 -> 704 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0 -> 768 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 1 -> 832 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 1, 0 -> 896 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 1, 1 -> 960 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0 -> 1024 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 1 -> 1088 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 0 -> 1152 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1 -> 1216 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0 -> 1280 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1 -> 1344 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0 -> 1408 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1 -> 1472 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0 -> 1536 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 1 -> 1600 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0 -> 1664 + read_black_code i
-    | 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 1 -> 1728 + read_black_code i
-    | _ -> raise (Failure "bad black code")
-
-(* Group 4 Fax decoder. *)
-type modes =
-  | Pass
-  | Horizontal
-  | Vertical of int
-  | Uncompressed
-  | EOFB
-
-let read_mode i =
-  (*Printf.printf "read_mode\n";
-  Printf.printf "input length %i, position %i\n" i.input.in_channel_length (i.input.pos_in ());*)
-  let a = getbitint i in
-    match a with
-    | 1 -> Vertical 0
-    | _ ->
-  let b = getbitint i in
-  let c = getbitint i in
-    (*Printf.printf "a, b, c = %i, %i, %i\n" a b c;*)
-    match a, b, c with
-    | 0, 1, 1 -> Vertical (-1)
-    | 0, 1, 0 -> Vertical 1
-    | 0, 0, 1 -> Horizontal
-    | _ ->
-  let d = getbitint i in
-    match a, b, c, d with
-    | 0, 0, 0, 1 -> Pass
-    | _ ->
-  let e = getbitint i in
-  let f = getbitint i in
-    match a, b, c, d, e, f with
-    | 0, 0, 0, 0, 1, 1 -> Vertical (-2)
-    | 0, 0, 0, 0, 1, 0 -> Vertical 2
-    | _ ->
-  let g = getbitint i in
-    match a, b, c, d, e, f, g with
-    | 0, 0, 0, 0, 0, 1, 1 -> Vertical (-3)
-    | 0, 0, 0, 0, 0, 1, 0 -> Vertical 3
-    | _ ->
-  let h = getbitint i in
-  let j = getbitint i in
-  let k = getbitint i in
-  let l = getbitint i in
-  let m = getbitint i in
-    match a, b, c, d, e, f, g, h, j, k, l, m with
-    | 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1 -> Uncompressed
-    | 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 ->
-      let a = getbitint i in
-      let b = getbitint i in
-      let c = getbitint i in
-      let d = getbitint i in
-      let e = getbitint i in
-      let f = getbitint i in
-      let g = getbitint i in
-      let h = getbitint i in
-      let j = getbitint i in
-      let k = getbitint i in
-      let l = getbitint i in
-      let m = getbitint i in
-        begin match a, b, c, d, e, f, g, h, j, k, l, m with
-        | 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 -> EOFB
-        | _ -> raise (Failure "Not a valid code on EOFB")
-        end
-  | _ -> raise (Failure "Not a valid code")
-
 let decode_CCITTFax k eol eba c r eob bone dra input =
-  (*Printf.printf "**** decode_CCITTFax, k = %i\n" k;*)
   if k > 0 then raise (DecodeNotSupported "CCITTFax k > 0") else
-    let whiteval, blackval = if bone then 0, 1 else 1, 0
-    in let output = make_write_bitstream () in
-      let b = bitbytes_of_input input
-      in let column = ref 0
-      in let row = ref 0
-      in let refline = ref (Array.make c whiteval)
-      in let currline = ref (Array.make c 0)
-      in let white = ref true
-      in let output_line line =
-        Array.iter (putbit output) line;
-        align_write output
-      in
-        let output_span l v =
-          if l < 0 then raise (Failure "Bad CCITT stream") else
+  if c < 0 then raise (Failure "Bad CCITT stream") else
+  if c = 0 then mkbytes 0 else
+    let b = {rinput = input; racc = 0; rbits = 0} in
+    let stride = (c + 7) / 8 in
+    let output = Buffer.create (if r > 0 then min (stride * r) 0x1000000 else 65536) in
+    let linebuf = Bytes.create stride in
+    (* The reference line, initially all white, and the line being decoded. *)
+    let refl = ref (ccitt_make_line c) in
+    let curl = ref (ccitt_make_line c) in
+    (* Colour of the last pixel decoded in this line, white at the start. *)
+    let lastwhite = ref true in
+    let column = ref 0 in
+    let row = ref 0 in
+    let white = ref true in
+    let output_line () =
+      let l = !curl in
+        Bytes.fill linebuf 0 stride (if bone then '\000' else '\255');
+        let i = ref 0 in
+          while !i < l.ntrans do
+            let e = if !i + 1 < l.ntrans then l.trans.(!i + 1) else c in
+              ccitt_setbits linebuf l.trans.(!i) e bone;
+              i := !i + 2
+          done;
+          (* Padding bits are zero *)
+          if c land 7 <> 0 then ccitt_setbits linebuf c (stride * 8) false;
+          Buffer.add_bytes output linebuf
+    in
+    let output_span l w =
+      if l < 0 || !column + l > c then raise (Failure "Bad CCITT stream");
+      if l > 0 then
+        begin
+          if w <> !lastwhite then
             begin
-              for x = !column to !column + l - 1 do
-                let r = !currline in r.(x) <- v
-              done;
-              column += l
+              let cl = !curl in
+                cl.trans.(cl.ntrans) <- !column;
+                cl.ntrans <- cl.ntrans + 1;
+                lastwhite := w
+            end;
+          column := !column + l
+        end
+    in
+    let firstcol p w = ccitt_firstcol !refl c p w in
+    (* Careful to skip imaginary white at beginning *)
+    let start () = if !column = 0 && !white then 0 else firstcol !column !white in
+    let find_b1 () = firstcol (start ()) (not !white) in
+    let find_b2 () = firstcol (find_b1 ()) !white in
+      try
+        while true do
+          if !column >= c then
+            begin
+              output_line ();
+              let l = !refl in
+                refl := !curl;
+                curl := l;
+                l.ntrans <- 0;
+                l.cursor <- 0;
+                !refl.cursor <- 0;
+                lastwhite := true;
+                column := 0;
+                white := true;
+                if eba then b.rbits <- 0;
+                incr row;
+                if !row >= r && r > 0 then raise End_of_file
             end
-        in let find_b1 () =
-          let pos = ref !column
-          in let curr, opp =
-            if !white then whiteval, blackval else blackval, whiteval
-          in
-            let find v =
-              while
-                let r = !refline in
-                  if !pos >= 0 && !pos < Array.length r then
-                    r.(!pos) <> v
-                  else
-                    false
-              do
-                incr pos
-              done; !pos
-            in
-              try
-                (* Careful to skip imaginary black at beginning *)
-                ignore (if !column = 0 && !white then 0 else find curr);
-                find opp
-              with
-                _ -> c
-        in let find_b2 () =
-          let pos = ref !column
-          in let curr, opp =
-            if !white then whiteval, blackval else blackval, whiteval
-          in
-            let find v =
-              while
-                let r = !refline in
-                  if !pos >=0 && !pos < Array.length r then
-                    r.(!pos) <> v
-                  else
-                    false
-              do
-                incr pos
-              done; !pos
-            in
-              try
-                (* Careful to skip imaginary black at beginning *)
-                ignore (if !column = 0 && !white then 0 else find curr);
-                ignore (find opp);
-                find curr
-              with
-                _ -> c
-        in
-          try
-            while true do
-              (*flprint "--------------------------------------\n";
-              Printf.printf "column = %i, c = %i, k = %i\n" !column c k;*)
-              if !column >= c then
-                begin
-                  (*flprint "!column > c\n";*)
-                  output_line !currline;
-                  refline := !currline;
-                  column := 0;
-                  set white;
-                  if eba then align b;
-                  incr row;
-                  if !row >= r && r > 0 then raise End_of_file
-                end
-              else
-               begin
-                  if k < 0 then
-                    (* Group 4 *)
-                    begin match read_mode b with
-                    | Pass ->
-                        (*Printf.printf "Read: pass\n";*)
-                        output_span
-                          (find_b2 () - !column)
-                          (if !white then whiteval else blackval)
-                    | Horizontal ->
-                        (*Printf.printf "Read: Horizontal.\n";*)
-                        if !white then
-                          begin
-                            output_span (let x = read_white_code b in (*Printf.printf "It's white, read white code %i\n" x;*) x) whiteval;
-                            output_span (let x = read_black_code b in (*Printf.printf "It's white, read black code %i\n" x;*) x) blackval;
-                          end
-                        else
-                          begin
-                            output_span (let x = read_black_code b in (*Printf.printf "It's black, read black code %i\n" x;*) x) blackval;
-                            output_span (let x = read_white_code b in (*Printf.printf "It's black, read white code %i\n" x;*) x) whiteval;
-                          end
-                    | Vertical n ->
-                        (*Printf.printf "Read: Vertical.\n";
-                        Printf.printf "white is %b\n" !white;*)
-                        output_span
-                          (let x = find_b1 () - !column - n in (*Printf.printf "white = %b, writing span %i\n" !white x;*) x)
-                          (if !white then whiteval else blackval);
-                        flip white
-                    | EOFB ->
-                        (*flprint "***EOFB\n";*)
-                        raise End_of_file
-                    | Uncompressed ->
-                        (*flprint "***Uncompressed\n";*)
-                        raise (DecodeNotSupported "CCITT Uncompressed")
-                    end
-                  else if k = 0 then
-                    (* Group 3 *)
-                    begin match
-                      (if !white then read_white_code else read_black_code) b
-                    with
-                    | -1 ->
-                       (* Pad it out *)
-                       if !column > 0 then output_span (c - !column) whiteval
-                    | l ->
-                      begin
-                        output_span l (if !white then whiteval else blackval);
-                        flip white
-                      end
-                    end
-                  else
-                    raise (DecodeNotSupported "CCITT k")
-                end
-            done;
-            mkbytes 0
-          with
-            | End_of_file ->
-                (*flprint "***End_of_file\n";*)
-                bytes_of_write_bitstream output
-            | _ -> raise (Failure "Bad CCITT Stream") 
+          else if k < 0 then
+            (* Group 4 *)
+            begin match ccitt_read_mode b with
+            | m when m <= 6 ->
+                (* Vertical *)
+                output_span (find_b1 () - !column - (m - 3)) !white;
+                white := not !white
+            | m when m = ccitt_horizontal ->
+                if !white then
+                  begin
+                    output_span (ccitt_read_white b) true;
+                    output_span (ccitt_read_black b) false
+                  end
+                else
+                  begin
+                    output_span (ccitt_read_black b) false;
+                    output_span (ccitt_read_white b) true
+                  end
+            | m when m = ccitt_pass ->
+                output_span (find_b2 () - !column) !white
+            | m when m = ccitt_eofb -> raise End_of_file
+            | _ -> raise (DecodeNotSupported "CCITT Uncompressed")
+            end
+          else
+            (* Group 3 *)
+            begin match (if !white then ccitt_read_white else ccitt_read_black) b with
+            | -1 ->
+                (* Pad it out *)
+                if !column > 0 then output_span (c - !column) true
+            | l ->
+                output_span l !white;
+                white := not !white
+            end
+        done;
+        mkbytes 0
+      with
+      | End_of_file -> bytes_of_caml_bytes (Buffer.to_bytes output)
+      | _ -> raise (Failure "Bad CCITT Stream")
+
+(* Fast MSB-first bit writer. *)
+type ccitt_writer =
+  {wbuf : Buffer.t;
+   mutable wacc : int;
+   mutable wn : int}
+
+let ccitt_make_writer () =
+  {wbuf = Buffer.create 65536; wacc = 0; wn = 0}
+
+let ccitt_put w (code, len) =
+  w.wacc <- (w.wacc lsl len) lor code;
+  w.wn <- w.wn + len;
+  while w.wn >= 8 do
+    w.wn <- w.wn - 8;
+    Buffer.add_char w.wbuf (Char.chr ((w.wacc lsr w.wn) land 0xff))
+  done;
+  w.wacc <- w.wacc land ((1 lsl w.wn) - 1)
+
+(* Pad to a byte boundary with zeroes, and return the output *)
+let ccitt_writer_contents w =
+  if w.wn > 0 then ccitt_put w (0, 8 - w.wn);
+  bytes_of_caml_bytes (Buffer.to_bytes w.wbuf)
+
+(* Write a run length. *)
+let rec ccitt_put_run w white n =
+  let term, makeup =
+    if white then ccitt_white_term, ccitt_white_makeup else ccitt_black_term, ccitt_black_makeup
+  in
+    if n >= 2560 then
+      begin
+        ccitt_put w makeup.(39);
+        ccitt_put_run w white (n - 2560)
+      end
+    else if n >= 64 then
+      begin
+        ccitt_put w makeup.(n / 64 - 1);
+        ccitt_put w term.(n mod 64)
+      end
+    else if n >= 0 then
+      ccitt_put w term.(n)
+    else
+      raise (Pdf.PDFError "ccitt_put_run: negative run")
+
+(* Find the changing elements of row y of 1bpp data (1 = white) with the given
+   stride, filling in line. *)
+let ccitt_row_transitions stream stride columns y l =
+  let base = y * stride in
+  let n = ref 0 in
+  let white = ref true in
+    for i = 0 to stride - 1 do
+      let byte = bget stream (base + i) in
+      let x0 = i * 8 in
+        if not (x0 + 8 <= columns && byte = (if !white then 0xff else 0)) then
+          for bit = 0 to min 7 (columns - x0 - 1) do
+            if (byte land (0x80 lsr bit) <> 0) <> !white then
+              begin
+                l.trans.(!n) <- x0 + bit;
+                incr n;
+                white := not !white
+              end
+          done
+    done;
+    l.ntrans <- !n;
+    l.cursor <- 0
 
 (* CCITT Group 3 encoder *)
 
-(* Data comes in as bytes, with each scanline padded with zeroes. In addition,
-   it is padded to bytes at the end.
+(* Data comes in as bytes, 1 bit per pixel, 1 = white, 0 = black, with each
+   scanline padded to a whole byte.
 
 Output is suitable for /CCITTFaxDecode /Columns <columns> /K 0 with all other
 dictionary entries as default. *)
-
-(* Return colour of run, and non-zero length of run (must make progress) *)
-let read_run maxcols i =
-  let nbits = ref 1 in
-  let iswhite = ref (getbit i) in
-  let fin = ref false in
-    while !nbits < maxcols && not !fin do
-      let pos = ref (bitstream_pos i) in
-      let newbit = getbit i in
-      if newbit = !iswhite then nbits += 1 else (bitstream_seek i !pos; set fin)
-    done;
-    (!iswhite, !nbits)
-
 let encode_ccitt columns rows stream =
-  let i = bitbytes_of_input (input_of_bytes stream) in
-  let o = make_write_bitstream () in
-    try
-      let rows_left = ref rows in
-      let cols_left = ref columns in
-        while true do
-          if !rows_left = 0 then raise Exit else
-            let iswhite, length = read_run !cols_left i in
-              let bits = (if iswhite then write_white_code else write_black_code) length in
-                if not iswhite && !cols_left = columns then iter (putbit o) (write_white_code 0);
-                iter (putbit o) bits;
-                cols_left -= length;
-                if !cols_left = 0 then (align i; cols_left := columns; rows_left -= 1);
-        done;
-        mkbytes 0
-    with
-    | Exit ->
-        iter (putbit o) (write_white_code ~-1);
-        iter (putbit o) (write_white_code ~-1);
-        align_write o;
-        bytes_of_write_bitstream o
-    | End_of_file ->
-        raise (Failure "encode_ccitt: not enough data")
+  let stride = (columns + 7) / 8 in
+  if rows < 0 || rows > 0 && (columns <= 0 || bytes_size stream < stride * rows) then
+    raise (Failure "encode_ccitt: not enough data");
+  let o = ccitt_make_writer () in
+  let l = ccitt_make_line (max 0 columns) in
+    for y = 0 to rows - 1 do
+      ccitt_row_transitions stream stride columns y l;
+      (* Runs alternate, starting white. A line starting black begins with a
+         white run of length zero. *)
+      let prev = ref 0 in
+        for i = 0 to l.ntrans do
+          let e = if i < l.ntrans then l.trans.(i) else columns in
+            if e > !prev || i = 0 then ccitt_put_run o (i land 1 = 0) (e - !prev);
+            prev := e
+        done
+    done;
+    ccitt_put o ccitt_eol;
+    ccitt_put o ccitt_eol;
+    ccitt_writer_contents o
 
 (* CCITT Group 4 encoder (ITU-T T.6) *)
 
@@ -1152,83 +808,72 @@ let encode_ccitt columns rows stream =
 
 Output is suitable for /CCITTFaxDecode /Columns <columns> /K -1 with all other
 dictionary entries as default. *)
-
 let encode_ccittg4 columns rows stream =
   if columns <= 0 || rows < 0 then raise (Failure "encode_ccittg4: bad dimensions") else
   let stride = (columns + 7) / 8 in
   if bytes_size stream < stride * rows then raise (Failure "encode_ccittg4: not enough data") else
-  let o = make_write_bitstream () in
-  let put = iter (putbit o) in
-  (* Lines as arrays of booleans, true = white. Initial reference line is all
-     white. *)
-  let rl = ref (Array.make columns true) in
-  let cl = ref (Array.make columns true) in
-  (* First position >= start in line l whose colour is not c, or columns. *)
-  let finddiff l start c =
-    let p = ref start in
-      while !p < columns && l.(!p) = c do incr p done;
-      !p
-  in
-  (* First changing element in line l strictly after a0 whose colour is
-     opposite to c, the colour at a0. *)
-  let findchange l a0 c = finddiff l (finddiff l a0 (not c)) c in
-  let write_run white n = put ((if white then write_white_code else write_black_code) n) in
+  let o = ccitt_make_writer () in
+  (* Initial reference line is all white. *)
+  let rl = ref (ccitt_make_line columns) in
+  let cl = ref (ccitt_make_line columns) in
     for y = 0 to rows - 1 do
       let c = !cl in
-      let base = y * stride in
-        for x = 0 to columns - 1 do
-          c.(x) <- (bget stream (base + x / 8)) land (0x80 lsr (x land 7)) <> 0
-        done;
+        ccitt_row_transitions stream stride columns y c;
         let r = !rl in
+        r.cursor <- 0;
+        let firstcol l p w = ccitt_firstcol l columns p w in
         (* a0 starts on an imaginary white pixel before the line. *)
         let a0 = ref 0 in
         let colour = ref true in
-        let a1 = ref (finddiff c 0 true) in
-        let b1 = ref (finddiff r 0 true) in
+        let a1 = ref (firstcol c 0 false) in
+        let b1 = ref (firstcol r 0 false) in
           while !a0 < columns do
-            let b2 = if !b1 >= columns then columns else finddiff r !b1 r.(!b1) in
+            let b2 = ccitt_nextchange r columns !b1 in
               if b2 < !a1 then
                 begin
                   (* Pass mode *)
-                  put [0; 0; 0; 1];
+                  ccitt_put o (0x1, 4);
                   a0 := b2
                 end
               else
                 begin match !b1 - !a1 with
                 | d when d >= -3 && d <= 3 ->
                     (* Vertical mode *)
-                    put
+                    ccitt_put o
                       (match d with
-                       | 0 -> [1]
-                       | -1 -> [0; 1; 1]
-                       | -2 -> [0; 0; 0; 0; 1; 1]
-                       | -3 -> [0; 0; 0; 0; 0; 1; 1]
-                       | 1 -> [0; 1; 0]
-                       | 2 -> [0; 0; 0; 0; 1; 0]
-                       | _ -> [0; 0; 0; 0; 0; 1; 0]);
+                       | 0 -> (0x1, 1)
+                       | -1 -> (0x3, 3)
+                       | -2 -> (0x3, 6)
+                       | -3 -> (0x3, 7)
+                       | 1 -> (0x2, 3)
+                       | 2 -> (0x2, 6)
+                       | _ -> (0x2, 7));
                     a0 := !a1;
                     colour := not !colour
                 | _ ->
                     (* Horizontal mode *)
-                    let a2 = if !a1 >= columns then columns else finddiff c !a1 (not !colour) in
-                      put [0; 0; 1];
-                      write_run !colour (!a1 - !a0);
-                      write_run (not !colour) (a2 - !a1);
+                    let a2 = if !a1 >= columns then columns else firstcol c !a1 !colour in
+                      ccitt_put o (0x1, 3);
+                      ccitt_put_run o !colour (!a1 - !a0);
+                      ccitt_put_run o (not !colour) (a2 - !a1);
                       a0 := a2
                 end;
               if !a0 < columns then
                 begin
-                  a1 := finddiff c !a0 !colour;
-                  b1 := findchange r !a0 !colour
+                  (* First element at or after a0 of the opposite colour in
+                     the coding line, and first changing element after a0 of
+                     the opposite colour in the reference line. *)
+                  a1 := firstcol c !a0 (not !colour);
+                  b1 := firstcol r (firstcol r !a0 !colour) (not !colour)
                 end
           done;
           rl := c;
           cl := r
     done;
     (* EOFB *)
-    put [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 1; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 1];
-    align_write o;
-    bytes_of_write_bitstream o
+    ccitt_put o ccitt_eol;
+    ccitt_put o ccitt_eol;
+    ccitt_writer_contents o
 
 (* PNG and TIFF Predictors *)
 
