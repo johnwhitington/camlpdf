@@ -38,86 +38,84 @@ let encode_ASCIIHex stream =
 
 (* Decode ASCIIHex *)
 
-(* Calulate a character from two hex digits a and b *)
-let char_of_hex a b =
-  char_of_int (int_of_string ("0x" ^ string_of_char a ^ string_of_char b))
+(* Value of a hex digit, or -1 if not one. *)
+let hexval = function
+  | '0'..'9' as c -> Char.code c - 48
+  | 'a'..'f' as c -> Char.code c - 87
+  | 'A'..'F' as c -> Char.code c - 55
+  | _ -> -1
 
 let decode_ASCIIHex i =
-  let output = ref []
-  in let enddata = ref false in
+  let output = Buffer.create 4096 in
+  let enddata = ref false in
     try
       while not !enddata do
         let b = get_streamchar i in
           let b' = get_streamchar i in
-            match b, b' with
-            | '>', _ ->
-                (* Rewind for inline images *)
-                set enddata; rewind i
-            | c, '>'
-                when
-                  (c >= '0' && c <= '9') ||
-                  (c >= 'a' && c <= 'f') ||
-                  (c >= 'A' && c <= 'F')
-                ->
-                  output =| char_of_hex c '0';
-                  set enddata
-            | c, c'
-                when
-                    ((c >= '0' && c <= '9') ||
-                     (c >= 'a' && c <= 'f') ||
-                     (c >= 'A' && c <= 'F'))
-                  &&
-                    ((c' >= '0' && c' <= '9') ||
-                     (c' >= 'a' && c' <= 'f') ||
-                     (c' >= 'A' && c' <= 'F')) 
-                ->
-                  output =| char_of_hex c c'
-            | _ -> raise Not_found (*r Bad data. *)
+            if b = '>' then
+              (* Rewind for inline images *)
+              begin set enddata; rewind i end
+            else
+              let h = hexval b in
+                if h < 0 then raise Not_found (*r Bad data. *) else
+                  if b' = '>' then
+                    begin Buffer.add_char output (Char.unsafe_chr (h lsl 4)); set enddata end
+                  else
+                    let l = hexval b' in
+                      if l < 0 then raise Not_found else
+                        Buffer.add_char output (Char.unsafe_chr ((h lsl 4) lor l))
       done;
-      bytes_of_charlist (rev !output)
+      bytes_of_caml_bytes (Buffer.to_bytes output)
     with
       | End_of_file ->
           (* We ran out of data. This is a normal exit. *)
-          bytes_of_charlist (rev !output)
+          bytes_of_caml_bytes (Buffer.to_bytes output)
       | Not_found ->
           raise (Couldn'tDecodeStream "ASCIIHex")
 
-(* ASCII85 *)
-let decode_5bytes c1 c2 c3 c4 c5 n o =
-  let d x p = i32mul (i32ofi (int_of_char x - 33)) (i32ofi (pow p 85)) in
-  let total = i32add (i32add (d c1 4) (d c2 3)) (i32add (d c3 2) (i32add (d c4 1) (d c5 0))) in
-  let extract t = char_of_int (i32toi (lsr32 (lsl32 total (24 - t)) 24)) in
-    match n with
-    | 4 -> extract 0::extract 8::extract 16::extract 24::o
-    | 3 -> extract 8::extract 16::extract 24::o
-    | 2 -> extract 16::extract 24::o
-    | 1 -> extract 24::o
-    | _ -> o
-
-let conso cs o =
-  match cs with
-  | [c1; c2; c3; c4; c5] -> decode_5bytes c1 c2 c3 c4 c5 4 o
-  | [c1; c2; c3; c4] -> decode_5bytes c1 c2 c3 c4 '~' 3 o
-  | [c1; c2; c3] -> decode_5bytes c1 c2 c3 '~' '>' 2 o
-  | [c1; c2] -> decode_5bytes c1 c2 '~' '>' '!' 1 o
-  | _ -> o
-
-let rec decode_ASCII85_i i cs o =
-  match get_streamchar i with
-  | 'z' ->
-      decode_ASCII85_i i [] ('\000'::'\000'::'\000'::'\000'::conso (rev cs) o)
-  | '~' ->
-      bytes_of_charlist (rev (conso (rev cs) o))
-  | c when c >= '!' && c <= 'u' ->
-      if length cs = 5
-        then (decode_ASCII85_i i [c] (conso (rev cs) o))
-        else (decode_ASCII85_i i (c::cs) o)
-  | _ ->
-      raise (Pdf.PDFError "decode_ASCII85_i")
-
+(* ASCII85. A group of n < 5 characters at the end is padded with 'u' and gives
+   n - 1 bytes. A 'z' or '~' ends any partial group first. *)
 let decode_ASCII85 i =
-  try decode_ASCII85_i i [] [] with
-    _ -> raise (Pdf.PDFError "Error decoding ASCII85 stream")
+  let output = Buffer.create 4096 in
+  let acc = ref 0 in
+  let n = ref 0 in
+  let flush () =
+    if !n > 1 then
+      begin
+        let v = ref !acc in
+          for _ = !n to 4 do v := !v * 85 + 84 done;
+          let v = !v land 0xFFFFFFFF in
+            for k = 0 to !n - 2 do
+              Buffer.add_char output (Char.unsafe_chr ((v lsr (24 - 8 * k)) land 0xFF))
+            done
+      end;
+    acc := 0;
+    n := 0
+  in
+    try
+      let fin = ref false in
+        while not !fin do
+          match get_streamchar i with
+          | 'z' -> flush (); Buffer.add_string output "\000\000\000\000"
+          | '~' -> flush (); fin := true
+          | c when c >= '!' && c <= 'u' ->
+              acc := !acc * 85 + (Char.code c - 33);
+              incr n;
+              if !n = 5 then
+                begin
+                  let v = !acc land 0xFFFFFFFF in
+                    Buffer.add_char output (Char.unsafe_chr (v lsr 24));
+                    Buffer.add_char output (Char.unsafe_chr ((v lsr 16) land 0xFF));
+                    Buffer.add_char output (Char.unsafe_chr ((v lsr 8) land 0xFF));
+                    Buffer.add_char output (Char.unsafe_chr (v land 0xFF));
+                    acc := 0;
+                    n := 0
+                end
+          | _ -> raise Exit
+        done;
+        bytes_of_caml_bytes (Buffer.to_bytes output)
+    with
+      _ -> raise (Pdf.PDFError "Error decoding ASCII85 stream")
 
 (* Encode a single symbol set. *)
 let encode_4bytes = function
@@ -873,11 +871,6 @@ let encode_ccittg4 columns rows stream =
 
 (* PNG and TIFF Predictors *)
 
-(* Get the value at index i from an int array a, giving zero if the index is
-too low. Fails in the usual manner if the index is too high. *)
-let get0 a i =
-  if i < 0 then 0 else a.(i)
-
 (* TIFF prediction. 8bpp only for now. *)
 let decode_tiff_predictor colors bpc columns stream =
   match bpc with
@@ -900,88 +893,75 @@ let decode_tiff_predictor colors bpc columns stream =
   | 16 -> raise (DecodeNotSupported "TIFF Predictor for 16bpc not supported")
   | _ -> raise (DecodeNotSupported "Tiff predictor for unknown color depth")
 
-(* Given two scanlines, the previous and current, and the predictor function
-p, calculate the output scanline as a list of bytes. *)
-let decode_scanline_pair prior_encoded prior_decoded current pred bpc cols =
-  let output = Array.copy current in
-    begin match pred with
-    | 0 -> (* None *)
-        ()
-    | 1 -> (* Sub *)
-        for x = 0 to Array.length output - 1 do
-          output.(x) <- (get0 current x + get0 output (x - cols)) mod 256
-        done
-    | 2 -> (* Up *)
-        for x = 0 to Array.length output - 1 do
-          output.(x) <- (get0 current x + get0 prior_decoded x) mod 256
-        done
-    | 3 -> (* Average -- No test case yet found. *)
-        for x = 0 to Array.length output - 1 do
-          output.(x) <-
-            (get0 current x +
-              (get0 output (x - cols) + get0 prior_decoded x) / 2) mod 256
-        done
-    | 4 -> (* Paeth *)
-        let paeth a b c =
-          let p = a + b - c in
-            let pa = abs (p - a) in
-            let pb = abs (p - b) in
-            let pc = abs (p - c) in
-              if pa <= pb && pa <= pc then a
-              else if pb <= pc then b
-              else c
-          in
-            for x = 0 to Array.length output - 1 do
-              output.(x) <-
-                let curr = get0 current x
-                in let currback = get0 output (x - cols)
-                in let decoded = get0 prior_decoded x
-                in let decodedback = get0 prior_decoded (x - cols) in
-                  (curr + paeth currback decoded decodedback) mod 256
-            done
-    | _ -> raise (DecodeNotSupported "unknown PNG predictor")
-    end;
-    output
+let paeth a b c =
+  let p = a + b - c in
+  let pa = abs (p - a) in
+  let pb = abs (p - b) in
+  let pc = abs (p - c) in
+    if pa <= pb && pa <= pc then a
+    else if pb <= pc then b
+    else c
 
 (* Main function. Given predictor, number of channels, bits-per-channel,
-columns and the stream data, perform the decoding. *)
+columns and the stream data, perform the decoding. Each encoded line is a
+predictor byte followed by a scanline. We allow an unfinished final line, so
+long as it has its predictor byte. Its missing bytes are taken from the
+previous encoded line (or are zero, if there is none). Each decoded line is
+written straight to the output, and the previous one is read back from there. *)
 let decode_predictor pred colors bpc columns stream =
   if pred = 2 then decode_tiff_predictor colors bpc columns stream else
-    let i = input_of_bytes stream
-    in let scanline_width = (colors * bpc * columns + 7) / 8 in
-      let blank () = ref (Array.make scanline_width 0) in
-        let prev, curr, prior_decoded = blank (), blank (), blank ()
-        in let outputlines = ref []
-        in let finished = ref false
-        in let pred = ref 0
-        in let got_predictor = ref false in
-          while not !finished do
-            clear got_predictor;
-            begin match i.input_byte () with
-            | x when x = no_more -> set finished
-            | x -> pred := x
-            end;
-            if !finished then () else
-              begin
-                set got_predictor;
-                prev := !curr;
-                for x = 0 to scanline_width - 1 do
-                  match i.input_byte () with
-                  | x when x = no_more -> set finished
-                  | b -> (!curr).(x) <- b
-                done
-              end;
-            (* We allow an unfinished final line only if we managed to get a
-            predictor byte *)
-            if !got_predictor then
-              begin
-                prior_decoded :=
-                decode_scanline_pair
-                  !prev !prior_decoded !curr !pred bpc ((bpc * colors + 7) / 8);
-                outputlines =| !prior_decoded
-              end
+    let sw = (colors * bpc * columns + 7) / 8 in
+    let bpp = (bpc * colors + 7) / 8 in
+    let len = bytes_size stream in
+    let cur = Bytes.make sw '\000' in
+    let nlines = if len = 0 then 0 else (len + sw) / (sw + 1) in
+    let output = mkbytes (nlines * sw) in
+      for line = 0 to nlines - 1 do
+        let p = line * (sw + 1) in
+        let o = line * sw in
+        let po = o - sw in
+          for x = 0 to min sw (len - p - 1) - 1 do
+            Bytes.unsafe_set cur x (Char.unsafe_chr (bget_unsafe stream (p + 1 + x)))
           done;
-          bytes_of_arraylist (rev !outputlines)
+          (* The loops are written out in full, since there is no flambda to
+             inline helpers. Pixels left of the line, and the line above the
+             first, are zero. *)
+          match bget stream p with
+          | 0 -> (* None *)
+              for x = 0 to sw - 1 do
+                bset_unsafe output (o + x) (Char.code (Bytes.unsafe_get cur x))
+              done
+          | 1 -> (* Sub *)
+              for x = 0 to sw - 1 do
+                let a = if x < bpp then 0 else bget_unsafe output (o + x - bpp) in
+                  bset_unsafe output (o + x) ((Char.code (Bytes.unsafe_get cur x) + a) land 255)
+              done
+          | 2 -> (* Up *)
+              if line = 0 then
+                for x = 0 to sw - 1 do
+                  bset_unsafe output (o + x) (Char.code (Bytes.unsafe_get cur x))
+                done
+              else
+                for x = 0 to sw - 1 do
+                  bset_unsafe output (o + x)
+                    ((Char.code (Bytes.unsafe_get cur x) + bget_unsafe output (po + x)) land 255)
+                done
+          | 3 -> (* Average *)
+              for x = 0 to sw - 1 do
+                let a = if x < bpp then 0 else bget_unsafe output (o + x - bpp) in
+                let b = if line = 0 then 0 else bget_unsafe output (po + x) in
+                  bset_unsafe output (o + x) ((Char.code (Bytes.unsafe_get cur x) + (a + b) / 2) land 255)
+              done
+          | 4 -> (* Paeth *)
+              for x = 0 to sw - 1 do
+                let a = if x < bpp then 0 else bget_unsafe output (o + x - bpp) in
+                let b = if line = 0 then 0 else bget_unsafe output (po + x) in
+                let c = if x < bpp || line = 0 then 0 else bget_unsafe output (po + x - bpp) in
+                  bset_unsafe output (o + x) ((Char.code (Bytes.unsafe_get cur x) + paeth a b c) land 255)
+              done
+          | _ -> raise (DecodeNotSupported "unknown PNG predictor")
+      done;
+      output
 
 (* A couple of special-purpose encoders for prediction. *)
 let encode_predictor pred colors bpc columns stream =
