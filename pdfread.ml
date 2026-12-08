@@ -1980,7 +1980,6 @@ let pdf_of_file ?revision upw opw f =
     | Sys_error str -> raise (Pdf.PDFError str)
 
 
-let _ = Pdfcodec.pdf_of_file := pdf_of_file
 
 let what_encryption pdf =
   if Pdfcrypt.is_encrypted pdf then

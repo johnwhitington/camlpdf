@@ -1,5 +1,12 @@
 # Changes
 
+## 3.0 (unreleased)
+
+- CCITT Group 4 encoder is now native, no longer requiring imagemagick
+- Remove ?im argument from Pdfcodec.encode_ccittg4 and
+  Pdfcodec.encode_pdfstream (incompatible change)
+- Remove Pdfcodec.pdf_of_file (incompatible change)
+
 ## 2.9.4 (December 2026)
 
 - Allow common malformed CMaps (thanks Alain Frisch)

@@ -3,7 +3,7 @@
 (**
 {b Currently supported:}
 - Decoders: ASCIIHexDecode, ASCII85Decode, FlateDecode, RunLengthDecode, CCITTFaxDecode, LZWDecode, JBIG2 (via jbig2dec)
-- Encoders: ASCIIHexDecode, ASCII85Decode, FlateDecode, RunLengthDecode, CCITTFaxDecode G3, CCITTFaxDecode G4 (via imagemagick)
+- Encoders: ASCIIHexDecode, ASCII85Decode, FlateDecode, RunLengthDecode, CCITTFaxDecode G3, CCITTFaxDecode G4
 - Decode predictors: PNG (all), TIFF (8-bit only).
 *)
 
@@ -36,11 +36,10 @@ exception DecodeNotSupported of string
 
 (** {2 Encoding} *)
 
-(** Encode a PDF stream with an encoding. [im] is the path to imagemagick (only
-    for CCITTG4). If [only_if_smaller] is true, the stream remains uncompressed
-    if compression would make it bigger. [predictor] and [predictor_columns]
-    describe any predictor to be used. *)
-val encode_pdfstream : Pdf.t -> encoding -> ?im:string -> ?only_if_smaller:bool -> ?predictor:predictor -> ?predictor_columns:int -> Pdf.pdfobject -> unit
+(** Encode a PDF stream with an encoding. If [only_if_smaller] is true, the
+    stream remains uncompressed if compression would make it bigger.
+    [predictor] and [predictor_columns] describe any predictor to be used. *)
+val encode_pdfstream : Pdf.t -> encoding -> ?only_if_smaller:bool -> ?predictor:predictor -> ?predictor_columns:int -> Pdf.pdfobject -> unit
 
 (** {2 Decoding} *)
 
@@ -81,8 +80,11 @@ val decode_flate : Pdfio.bytes -> Pdfio.bytes
 (** Encode data in CCITTDecode Group 3. *)
 val encode_ccitt : int -> int -> Pdfio.bytes -> Pdfio.bytes
 
-(** Encode data in CCITTDecode Group 4. Presently we do this via imagemagick, given by [im]. *)
-val encode_ccittg4 : ?im:string -> int -> int -> Pdfio.bytes -> Pdfio.bytes
+(** Encode data in CCITTDecode Group 4, given columns, rows, and 1bpp data
+    (1 = white) with each row padded to a whole byte. The result is suitable for
+    [/CCITTFaxDecode] with [/K -1] and [/Columns] set, all other parameters
+    default. *)
+val encode_ccittg4 : int -> int -> Pdfio.bytes -> Pdfio.bytes
 
 (** Setting this boolean prints some debug information. *)
 val debug : bool ref
@@ -91,8 +93,6 @@ val debug : bool ref
 
 (* Inter-module recursion. *)
 val string_of_pdf : (Pdf.pdfobject -> string) ref
-
-val pdf_of_file : (?revision:int -> string option -> string option -> string -> Pdf.t) ref
 
 val encode_predictor : int -> int -> int -> int -> Pdfio.bytes -> Pdfio.bytes
 

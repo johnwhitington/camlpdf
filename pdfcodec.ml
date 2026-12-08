@@ -1145,204 +1145,90 @@ let encode_ccitt columns rows stream =
     | End_of_file ->
         raise (Failure "encode_ccitt: not enough data")
 
-(* CCITT Group 4 encoder *)
+(* CCITT Group 4 encoder (ITU-T T.6) *)
 
-(* Data comes in as bytes, with each scanline padded with zeroes. In addition,
-   it is padded to bytes at the end. (Why though? Check for our case.)
+(* Data comes in as bytes, 1 bit per pixel, 1 = white, 0 = black, with each
+   scanline padded to a whole byte.
 
 Output is suitable for /CCITTFaxDecode /Columns <columns> /K -1 with all other
 dictionary entries as default. *)
-let pdf_of_file = ref (fun ?revision:int _ _ _ -> Pdf.empty ())
 
-let encode_ccittg4 ?im columns rows stream =
-  match im with None -> raise (DecodeNotSupported "no imagemagick provided.") | Some im ->
-    let f_i, f_out =
-      Filename.temp_file "cpdf" "g4input.gray", Filename.temp_file "cpdf" "g4out.pdf"
-    in
-    contents_to_file ~filename:f_i (Pdfio.string_of_bytes stream);
-    let outcode =
-      let command = Filename.quote_command im ["-depth"; "1"; "-size"; string_of_int columns ^ "x" ^ string_of_int rows; f_i; "-compress"; "GROUP4"; f_out] in
-        begin match Sys.getenv_opt "CAMLPDF_SHOW_EXT" with
-        | Some "true" -> flprint (command ^ "\n")
-        | _ -> ()
-        end;
-        Sys.command command
-    in
-      if outcode > 0 then raise (DecodeNotSupported "magick return code non-zero") else
-        let pdf = !pdf_of_file None None f_out in
-        let data =
-          match Pdf.lookup_chain pdf pdf.Pdf.trailerdict ["/Root"; "/Pages"; "/Kids"; "/[0]"; "/Resources"; "/XObject"; "/Im0"] with
-          | Some (Pdf.Stream {contents = (_, Pdf.Got data)}) -> data
-          | _ -> raise (DecodeNotSupported "malformed PDF from imagemagick")
-        in
-          Sys.remove f_i;
-          Sys.remove f_out;
-          data
-
-(* This implementation is unfinished, and does not work. We're calling out to magick for now. *)
-(*
-  let i = bitbytes_of_input (input_of_bytes stream) in
+let encode_ccittg4 columns rows stream =
+  if columns <= 0 || rows < 0 then raise (Failure "encode_ccittg4: bad dimensions") else
+  let stride = (columns + 7) / 8 in
+  if bytes_size stream < stride * rows then raise (Failure "encode_ccittg4: not enough data") else
   let o = make_write_bitstream () in
-  let white, black = true, false in
-  let colstr = function true -> "white" | false -> "black" in
-  let rl = Array.make columns white in
-  let cl = Array.make columns white in
-  let rows_left = ref rows in
-    try
-      while true do
-        if !rows_left = 0 then raise Exit else
-        Printf.printf "------------------------ rows left = %i\n" !rows_left;
-        (* Move current line to reference line *)
-        Array.blit cl 0 rl 0 columns;
-        (* Read new current line from input *)
-        for x = 0 to columns - 1 do cl.(x) <- getbit i done;
-        let a0 = ref ~-1 in
-        let a1 = ref 0 in
-        let a2 = ref 0 in
-        let b1 = ref 0 in
-        let b2 = ref 0 in
-        let read l p =
-          (*Printf.printf "read %i\n%!" p;*)
-          if p = ~-1 then white else
-          if p >= Array.length l then not l.(Array.length l - 1) else
-          try l.(p) with _ -> raise (Failure "out of range / encode_ccittg4")
-        in
-        Printf.printf "Beginning of while loop, a0 = %i\n%!" !a0;
-        while !a0 < columns do
-          (* Find a1, the first position (in coding line) which has a different colour from a0. (in coding line) *)
-          let a0_colour_cl = read cl !a0 in
-          (*Printf.printf "a0_colour_cl = %s\n%!" (colstr a0_colour_cl);*)
-          a1 := !a0 + 1;
-          while let r = read cl !a1 in (*Printf.printf "read colour %s\n%!" (colstr r);*) r = a0_colour_cl do a1 += 1 done;
-          Printf.printf "a1 = %i\n%!" !a1;
-          (* Find b1, the first position (in reference line) after a0 which has a different colour from a0 (in coding line) *)
-          b1 := min (Array.length cl) (!a0 + 1);
-          while !b1 < Array.length rl && read rl !b1 = a0_colour_cl do b1 += 1 done;
-          Printf.printf "b1 = %i\n%!" !b1;
-          let b1_colour_rl = read rl !b1 in
-          (* Find b2, the first position (in reference line) after b1 (which has a different colour from b1 (in reference line) *)
-          b2 := min (Array.length cl) (!b1 + 1);
-          while !b2 < Array.length rl && read rl !b2 = b1_colour_rl do b2 += 1 done;
-          Printf.printf "b2 = %i\n%!" !b2;
-          if !b2 < !a1 then
-            begin
-              Printf.printf "Pass mode coding\n%!";
-              iter (putbit o) [0; 0; 0; 1];
-              a0 := !b2
-            end
-          else if abs (!b1 - !a1) <= 3 then
-            begin
-              Printf.printf "Vertical mode coding, !b1 - !a1 = %i\n%!" (!b1 - !a1);
-              begin match !b1 - !a1 with
-              | 0 -> iter (putbit o) [1]
-              | -1 -> iter (putbit o) [0; 1; 1]
-              | -2 -> iter (putbit o) [0; 0; 0; 0; 1; 1]
-              | -3 -> iter (putbit o) [0; 0; 0; 0; 0; 1; 1]
-              | 1 -> iter (putbit o) [0; 1; 0]
-              | 2 -> iter (putbit o) [0; 0; 0; 0; 1; 0]
-              | 3 -> iter (putbit o) [0; 0; 0; 0; 0; 1; 0]
-              | _ -> raise (Pdf.PDFError "Bad vertical mode in CCITT G4 encoding")
-              end;
-              a0 := !a1
-            end
-          else
-            begin
-              Printf.printf "Horizontal mode coding\n%!";
-              (* Find a2, the first position (in coding line) which has a different colour from the new a1. (in coding line) *)
-              let a1_color_cl = read cl !a1 in
-              a2 := !a1 + 1;
-              while read cl !a2 = a1_color_cl do a2 += 1 done;
-              (*Printf.printf "a2 = %i\n" !a2;*)
-              iter (putbit o) [0; 0; 1];
-              (*if cl.(0) = black then iter (putbit o) [0; 0; 1; 1; 0; 1; 0; 1];*)
-              Printf.printf "a0 %i, a1 %i, a2 %i\n" !a0 !a1 !a2;
-              begin try iter (putbit o) (if !a0 = -1 then write_white_code 0 else if cl.(!a0) = black then write_black_code (!a1 - !a0) else write_white_code (!a1 - !a0)) with _ -> flprint "Error\n" end;
-              begin try iter (putbit o) (if cl.(!a1) = black then write_black_code (!a2 - !a1) else write_white_code (!a2 - !a1)) with _ -> flprint "Error2\n" end;
-             (* begin try Printf.printf "%s %i, %!" (if cl.(!a0) = black then "black" else "white") (!a1 - !a0) with _ -> () end;
-              begin try Printf.printf "%s %i\n%!" (if cl.(!a1) = black then "black" else "white") (!a2 - !a1) with _ -> () end;*)
-              a0 := !a2
-            end
+  let put = iter (putbit o) in
+  (* Lines as arrays of booleans, true = white. Initial reference line is all
+     white. *)
+  let rl = ref (Array.make columns true) in
+  let cl = ref (Array.make columns true) in
+  (* First position >= start in line l whose colour is not c, or columns. *)
+  let finddiff l start c =
+    let p = ref start in
+      while !p < columns && l.(!p) = c do incr p done;
+      !p
+  in
+  (* First changing element in line l strictly after a0 whose colour is
+     opposite to c, the colour at a0. *)
+  let findchange l a0 c = finddiff l (finddiff l a0 (not c)) c in
+  let write_run white n = put ((if white then write_white_code else write_black_code) n) in
+    for y = 0 to rows - 1 do
+      let c = !cl in
+      let base = y * stride in
+        for x = 0 to columns - 1 do
+          c.(x) <- (bget stream (base + x / 8)) land (0x80 lsr (x land 7)) <> 0
         done;
-        align i;
-        rows_left -= 1
-      done;
-      mkbytes 0
-    with
-    | Exit ->
-        iter (putbit o) [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 1; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 1];
-        align_write o;
-        bytes_of_write_bitstream o
-    | End_of_file ->
-        raise (Failure "encode_ccittg4: not enough data")
-
-(*(* Show all the bits in an input *)
-let debug_bits i =
-  let b = bitbytes_of_input i in
-  let pos = bitstream_pos b in
-    try
-      while true do Printf.printf "%s " (if getbit b then "1" else "0") done
-    with _ -> 
-      bitstream_seek b pos;
-      flprint "\n"
-
-let roundtrip_test_g4 cols rows (input : input) =
-  (*flprint "IN: "; debug_bits input;*)
-  let encoded = input_of_bytes (encode_ccittg4 cols rows (bytes_of_string (string_of_input input))) in
-    (*flprint "OUT: "; debug_bits encoded;*)
-    decode_CCITTFax ~-1 false false cols 0 true false 0 encoded
-
-let roundtrip_test_g3 cols rows (input : input) =
-  decode_CCITTFax 0 false false cols 0 true false 0 (input_of_bytes (encode_ccitt cols rows (bytes_of_string (string_of_input input))))
-
-(* Make a random image of given width and height *)
-let random_image w h =
-  let o = make_write_bitstream () in
-    for y = 1 to h do
-      for x = 1 to w do
-        (*if x = 1 then putbit o 1 else
-        putbit o (Random.int 2);*)
-        putbit o 0
-      done;
-      align_write o
+        let r = !rl in
+        (* a0 starts on an imaginary white pixel before the line. *)
+        let a0 = ref 0 in
+        let colour = ref true in
+        let a1 = ref (finddiff c 0 true) in
+        let b1 = ref (finddiff r 0 true) in
+          while !a0 < columns do
+            let b2 = if !b1 >= columns then columns else finddiff r !b1 r.(!b1) in
+              if b2 < !a1 then
+                begin
+                  (* Pass mode *)
+                  put [0; 0; 0; 1];
+                  a0 := b2
+                end
+              else
+                begin match !b1 - !a1 with
+                | d when d >= -3 && d <= 3 ->
+                    (* Vertical mode *)
+                    put
+                      (match d with
+                       | 0 -> [1]
+                       | -1 -> [0; 1; 1]
+                       | -2 -> [0; 0; 0; 0; 1; 1]
+                       | -3 -> [0; 0; 0; 0; 0; 1; 1]
+                       | 1 -> [0; 1; 0]
+                       | 2 -> [0; 0; 0; 0; 1; 0]
+                       | _ -> [0; 0; 0; 0; 0; 1; 0]);
+                    a0 := !a1;
+                    colour := not !colour
+                | _ ->
+                    (* Horizontal mode *)
+                    let a2 = if !a1 >= columns then columns else finddiff c !a1 (not !colour) in
+                      put [0; 0; 1];
+                      write_run !colour (!a1 - !a0);
+                      write_run (not !colour) (a2 - !a1);
+                      a0 := a2
+                end;
+              if !a0 < columns then
+                begin
+                  a1 := finddiff c !a0 !colour;
+                  b1 := findchange r !a0 !colour
+                end
+          done;
+          rl := c;
+          cl := r
     done;
+    (* EOFB *)
+    put [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 1; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 1];
+    align_write o;
     bytes_of_write_bitstream o
-
-let white = 1 and black = 0
-
-let print_image w h i =
-  i.seek_in 0;
-  let bits = bitbytes_of_input i in
-    for _ = 1 to h do
-      for _ = 1 to w do
-        Printf.printf "%s " (if getbit bits then "W" else "B")
-      done;
-      align bits;
-      flprint "\n"
-    done*)
-
-(*let _ =
-  let a = 2000 in
-  (*for a = 1 to max_int do*)
-    for w = 1 to 3 do
-      for h = 1 to 1 do
-        for x = 1 to 1 do
-          Printf.printf "%i x %i... Test %i...\n%!" w h x;
-          let input = random_image w h in
-          print_image w h (input_of_bytes input);
-          let outputg4 = (*try*) roundtrip_test_g4 w h (input_of_bytes input) (*with _ -> mkbytes 0*) in
-          if input <> outputg4 then
-            begin
-              Printf.printf "Input: %S --> G4 failed with %S\n" (string_of_bytes input) (string_of_bytes outputg4);
-              if input <> outputg4 then exit 2
-            end;
-          (*let outputg3 = roundtrip_test_g3 w h input in
-          if input <> outputg3 then 
-            begin Printf.printf "Input: %S --> G3 failed with %S\n" (string_of_bytes input) (string_of_bytes outputg3); if input <> outputg3 then exit 2 end*)
-        done
-      done
-   done
-  (*done*)*)
-*)
 
 (* PNG and TIFF Predictors *)
 
@@ -1938,13 +1824,13 @@ let add_encoding length pdf encoding d =
       (Pdf.add_dict_entry d "/Filter" filter') "/Length" (Pdf.Integer length)
 
 (* Find the encoding function. *)
-let encoder_of_encoding ?im = function
+let encoder_of_encoding = function
   | ASCIIHex -> encode_ASCIIHex
   | ASCII85 -> encode_ASCII85
   | RunLength -> encode_runlength
   | Flate -> encode_flate
   | CCITT (cols, rows) -> encode_ccitt cols rows
-  | CCITTG4 (cols, rows) -> encode_ccittg4 ?im cols rows
+  | CCITTG4 (cols, rows) -> encode_ccittg4 cols rows
 
 (* For now, just for xref streams *)
 let process_prediction_data predictor predictor_columns d =
@@ -1973,7 +1859,7 @@ let process_prediction predictor predictor_columns stream =
   | _ -> assert false
 
 (* Encode a PDF stream with an encoding. *)
-let encode_pdfstream pdf encoding ?im ?(only_if_smaller=false) ?predictor ?(predictor_columns = 1) stream =
+let encode_pdfstream pdf encoding ?(only_if_smaller=false) ?predictor ?(predictor_columns = 1) stream =
   Pdf.getstream stream;
   match stream with
   | Pdf.Stream ({contents = d, Pdf.Got s} as stream) ->
@@ -1982,7 +1868,7 @@ let encode_pdfstream pdf encoding ?im ?(only_if_smaller=false) ?predictor ?(pred
           then process_prediction predictor predictor_columns stream
           else d, s
       in
-        let data = encoder_of_encoding ?im encoding predicted in
+        let data = encoder_of_encoding encoding predicted in
           let d'' = add_encoding (bytes_size data) pdf encoding d' in
             if not only_if_smaller || bytes_size data + 20 < bytes_size s then stream := d'', Pdf.Got data
   | _ -> raise (Pdf.PDFError "Pdf.encode_pdfstream: malformed Stream")
