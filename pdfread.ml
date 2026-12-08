@@ -202,9 +202,9 @@ file position is on the first character of the potential lexeme. *)
 
 (* Lex a bool. *)
 let lex_bool i =
-  match getuntil_white_or_delimiter i with
-  | ['t'; 'r'; 'u'; 'e'] -> LexBool true
-  | ['f'; 'a'; 'l'; 's'; 'e'] -> LexBool false
+  match getuntil_white_or_delimiter_string i with
+  | "true" -> LexBool true
+  | "false" -> LexBool false
   | _ -> LexNone
 
 (* Lex an int or float. See PDF manual for details of policy. *)
@@ -241,14 +241,25 @@ let lex_name i =
               begin rewind i; set fini end
             else if c = '#' then
               begin
+                (* Decode #xx. If not followed by two hex digits, the file is
+                   malformed: keep the '#' literally and carry on. *)
+                let hexval x =
+                  if x >= 48 && x <= 57 then x - 48 else
+                  if x >= 65 && x <= 70 then x - 55 else
+                  if x >= 97 && x <= 102 then x - 87 else -1
+                in
+                let pos = i.pos_in () in
                 let a = i.input_byte () in
-                  let a2 = i.input_byte () in
-                    if a <> Pdfio.no_more && a2 <> Pdfio.no_more then
-                      Buffer.add_char b
-                        (char_of_int
-                          (int_of_string
-                            ("0x" ^ string_of_char (char_of_int a) ^
-                             string_of_char (char_of_int a2))))
+                let a2 = if a = Pdfio.no_more then Pdfio.no_more else i.input_byte () in
+                let h = if a = Pdfio.no_more then -1 else hexval a in
+                let l = if a2 = Pdfio.no_more then -1 else hexval a2 in
+                  if h >= 0 && l >= 0 then
+                    Buffer.add_char b (Char.unsafe_chr (h * 16 + l))
+                  else
+                    begin
+                      i.seek_in pos;
+                      Buffer.add_char b '#'
+                    end
               end
             else Buffer.add_char b c
     done;
@@ -337,12 +348,21 @@ let lex_string i =
         raise (Pdf.PDFError (Pdf.input_pdferror i "lex_string failure"))
 
 (* Lex a hexadecimal string. *)
+let hexval = function
+  | '0'..'9' as c -> Char.code c - 48
+  | 'A'..'F' as c -> Char.code c - 55
+  | 'a'..'f' as c -> Char.code c - 87
+  | _ -> -1
+
 let lex_hexstring i =
   let mkchar a b =
-    try
-      char_of_int (int_of_string ("0x" ^ implode [a; b]))
-    with
-      _ -> raise (Pdf.PDFError (Pdf.input_pdferror i "Lexing Hexstring"))
+    let h = hexval a and l = hexval b in
+      if h >= 0 && l >= 0 then Char.unsafe_chr (h * 16 + l) else
+        (* Malformed: keep the original, permissive, behaviour. *)
+        try
+          char_of_int (int_of_string ("0x" ^ implode [a; b]))
+        with
+          _ -> raise (Pdf.PDFError (Pdf.input_pdferror i "Lexing Hexstring"))
   in
     let str = Buffer.create 16 in
       try
@@ -379,10 +399,14 @@ let lex_keyword i =
   | Pdfgenlex.LexName "endstream" -> LexEndStream
   | Pdfgenlex.LexName x ->
       (* Some malformed files have endobj run together with the next object number *)
-      begin match explode x with
-      | 'e'::'n'::'d'::'o'::'b'::'j'::l -> iter (fun _ -> rewind i) l; LexEndObj
-      | _ -> LexNone
-      end
+      let len = String.length x in
+        if len >= 6 && String.sub x 0 6 = "endobj" then
+          begin
+            for _ = 1 to len - 6 do rewind i done;
+            LexEndObj
+          end
+        else
+          LexNone
   | l ->
       Pdfe.log (Printf.sprintf "failed to lex keyword: %s\n" (Pdfgenlex.string_of_token l));
       LexNone

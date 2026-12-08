@@ -296,7 +296,9 @@ let b = Buffer.create 256
 
 let string_of_lexeme = function
   | LexComment s -> ""
-  | Obj o -> Pdfread.string_of_lexeme o 
+  | Obj (Pdfgenlex.LexName n) when String.length n > 0 && n.[0] = '/' ->
+      Pdfwrite.make_pdf_name n
+  | Obj o -> Pdfread.string_of_lexeme o
   | Op op -> op
   | PdfObj obj -> Pdfwrite.string_of_pdf obj
   | LexInlineImage (dict, dp, data) ->
@@ -364,9 +366,13 @@ let string_of_op op = string_of_ops [op]
 exception LexingEnd
 
 (* Lex a name. *)
+(* Names are decoded (#xx escapes resolved) exactly as in the object parser, so
+that content stream operands match resource dictionary keys. They are
+re-escaped by [Pdfwrite.make_pdf_name] on output. *)
 let lex_name i =
-  nudge i;
-  Obj (Pdfgenlex.LexName ("/" ^ Pdfread.getuntil_white_or_delimiter_string i))
+  match Pdfread.lex_name i with
+  | Pdfgenlex.LexName _ as n -> Obj n
+  | _ -> raise (Pdf.PDFError "Pdfops.lex_name")
 
 (* This is raised when we can't deal with some content. This should only happen
 in the case of a malformed operator stream, not on any legitimate content. *)

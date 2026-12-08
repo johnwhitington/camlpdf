@@ -347,10 +347,18 @@ and parse_delayed_object_stream themap objnum streamobjnum pdf objstreamparser =
         else Null
 
 (* Parse all object streams in a document *)
+(* Only the unresolved objects are collected: lookup_obj on a parsed object is a
+no-op. Keys are gathered first, because resolution alters the table. Order is
+as for [pdfobjmap_bindings]. *)
 let resolve_all_delayed_object_streams pdf =
-  iter
-    (function (n, _) -> ignore (lookup_obj pdf n))
-    (pdfobjmap_bindings pdf.objects.pdfobjects)
+  let r = ref [] in
+    Hashtbl.iter
+      (fun k v ->
+         match v with
+         | {contents = Parsed _ | ParsedAlreadyDecrypted _}, _ -> ()
+         | _ -> r := k::!r)
+      pdf.objects.pdfobjects;
+    iter (fun n -> ignore (lookup_obj pdf n)) !r
 
 (* Return a float from a PDF number. *)
 let rec getnum pdf = function

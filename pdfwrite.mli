@@ -82,3 +82,7 @@ val format_real : float -> string
 
 (** Convert an internal string to PDF string format. *)
 val make_pdf_string : string -> string
+
+(** Convert an internal name (beginning with '/') to PDF name syntax, escaping
+characters with #xx where required. *)
+val make_pdf_name : string -> string
