@@ -994,15 +994,23 @@ let encode_predictor pred colors bpc columns stream =
   in
     match pred with
     | 11 ->
-        (* Just for recompressing inline images. Restricted to bpc = 8, colors = 3 for now. *)
-        let o, bytes = input_output_of_bytes 4096 in
-          for scanline = 0 to bytes_size stream / (columns * 3) - 1 do
+        (* PNG Sub, e.g for recompressing inline images. Any colors / bpc. Each
+           byte is predicted from the byte one whole pixel to its left (or one
+           byte to the left, if pixels are smaller than a byte), as the decoder
+           expects. *)
+        let rowbytes = (colors * bpc * columns + 7) / 8 in
+        let bpp = max 1 ((colors * bpc + 7) / 8) in
+        if rowbytes <= 0 then raise (Pdf.PDFError "encode_predictor: bad parameters") else
+        let rows = bytes_size stream / rowbytes in
+        let o, bytes = input_output_of_bytes (rows * (rowbytes + 1)) in
+          for scanline = 0 to rows - 1 do
+            let start = scanline * rowbytes in
             o.output_byte 1; (* tag for Sub *)
-            for byte = 0 to columns * 3 - 1 do
+            for byte = 0 to rowbytes - 1 do
               o.output_byte
-                ((get0 stream (scanline * columns + byte)) -
-                 (if byte < 3 then 0 else get0 stream (scanline * columns + byte - 3))
-                 mod 256)
+                ((bget stream (start + byte) -
+                  (if byte < bpp then 0 else bget stream (start + byte - bpp)))
+                 land 255)
             done
           done;
           extract_bytes_from_input_output o bytes
@@ -1015,7 +1023,7 @@ let encode_predictor pred colors bpc columns stream =
               o.output_byte
                 ((get0 stream (scanline * columns + byte) -
                  get0 stream ((scanline - 1) * columns + byte))
-                 mod 256)
+                 land 255)
             done
           done;
         extract_bytes_from_input_output o bytes

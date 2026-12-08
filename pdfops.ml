@@ -239,6 +239,59 @@ let rec filterspecial = function
   | Pdf.Name ("/ASCIIHexDecode" | "/ASCII85Decode" | "/AHx" | "/A85")::_ -> true
   | _::t -> filterspecial t
 
+(* If an inline image originally used a PNG predictor (which was removed when
+   it was decoded), re-instate one when recompressing it. Only done when the
+   decode parameters are consistent with the image dictionary and data, so a
+   mismatch can never corrupt the image. Returns the new dictionary and data. *)
+let reinstate_predictor dict dp data =
+  let e = Pdf.empty () in
+  let int_of ?default d k k' =
+    match Pdf.lookup_direct_orelse e k k' d with
+    | Some (Pdf.Integer x) -> Some x
+    | _ -> default
+  in
+  let dp =
+    match dp with
+    | Some (Pdf.Dictionary _ as d) -> Some d
+    | Some (Pdf.Array a) ->
+        (* One DecodeParms per filter: pick the one with a predictor. *)
+        begin match
+          List.filter (fun d -> Pdf.lookup_direct e "/Predictor" d <> None) a
+        with
+        | [d] -> Some d
+        | _ -> None
+        end
+    | _ -> None
+  in
+    match dp with
+    | None -> None
+    | Some d ->
+        match
+          int_of d "/Predictor" "/Predictor",
+          int_of ~default:1 d "/Colors" "/Colors",
+          int_of ~default:8 d "/BitsPerComponent" "/BPC",
+          int_of ~default:1 d "/Columns" "/Columns",
+          int_of dict "/W" "/Width",
+          int_of dict "/BPC" "/BitsPerComponent"
+        with
+        | Some pred, Some colours, Some bpc, Some columns, Some w, Some ibpc
+          when pred >= 10 && pred <= 15
+            && colours >= 1 && colours <= 32
+            && List.mem bpc [1; 2; 4; 8; 16]
+            && columns = w && bpc = ibpc && columns > 0 ->
+            let rowbytes = (colours * bpc * columns + 7) / 8 in
+              if bytes_size data = 0 || bytes_size data mod rowbytes <> 0 then None else
+                let data = Pdfcodec.encode_predictor 11 colours bpc columns data in
+                let dp =
+                  Pdf.Dictionary
+                    ([("/Predictor", Pdf.Integer 11);
+                      ("/Colors", Pdf.Integer colours);
+                      ("/Columns", Pdf.Integer columns)] @
+                     (if bpc = 8 then [] else [("/BitsPerComponent", Pdf.Integer bpc)]))
+                in
+                  Some (Pdf.add_dict_entry dict "/DP" dp, data)
+        | _ -> None
+
 let b = Buffer.create 256
 
 let string_of_lexeme = function
@@ -253,24 +306,9 @@ let string_of_lexeme = function
         | None | Some (Pdf.Array []) ->
             (* Was there previously a predictor? *)
             let dict, data =
-              match dp with
-              | _ -> dict, data
-              (* 13/10/2024: This is failing, removed until fixed: https://github.com/coherentgraphics/cpdf-binaries/issues/90 *)
-              (*| Some d ->
-                  let colours = match Pdf.lookup_direct (Pdf.empty ()) "/Colors" d with Some (Pdf.Integer x) -> x | _ -> 1 in
-                  let bpc = match Pdf.lookup_direct_orelse (Pdf.empty ()) "/BPC" "/BitsPerComponent" d with Some (Pdf.Integer x) -> x | _ -> 8 in
-                  let columns = match Pdf.lookup_direct (Pdf.empty ()) "/Columns" d with Some (Pdf.Integer x) -> x | _ -> 1 in
-                    match colours, bpc with
-                    | 3, 8 ->
-                        let data = Pdfcodec.encode_predictor 11 colours bpc columns data in
-                        let dict =
-                          Pdf.add_dict_entry dict "/DP"
-                            (Pdf.Dictionary [("/Colors", Pdf.Integer colours);
-                                             ("/Columns", Pdf.Integer columns);
-                                             ("/Predictor", Pdf.Integer 11)])
-                        in
-                          dict, data
-                    | _, _ -> dict, data*)
+              match reinstate_predictor dict dp data with
+              | Some x -> x
+              | None -> dict, data
             in
               Pdf.add_dict_entry dict "/F" (Pdf.Name "/Fl"),
               Pdfcodec.encode_flate data
