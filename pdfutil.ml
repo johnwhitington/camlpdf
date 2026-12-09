@@ -555,21 +555,13 @@ let mem = List.mem
 (* The same, with reversed arguments. *)
 let mem' l x = mem x l
 
-(* Return the set of distinct  elements in a list. Does not preserve order. *)
-let setify_simple l =
-  let rec setify_inner r = function
-    | [] -> r
-    | h::t ->
-        if mem h t
-          then setify_inner r t
-          else setify_inner (h::r) t
-  in
-    setify_inner [] l
-
-(* The same, preserving the order of the first occurance of each distinct
-element in the input list. *)
+(* Return the distinct elements of a list, preserving the order of the first
+occurrence of each, in linear time. *)
 let setify_preserving_order l =
-  setify_simple (rev l)
+  let seen = Hashtbl.create (length l) in
+    List.filter
+      (fun x -> if Hashtbl.mem seen x then false else (Hashtbl.add seen x (); true))
+      l
 
 let rec sorted_setify prev = function
    [] -> rev prev
@@ -587,15 +579,9 @@ let setify_large l =
 
 (* Remove all elts of l' from l if l, l' sets. *)
 let setminus l l' =
-  let rec setminus_inner r l l' =
-    match l with
-    | [] -> r
-    | h::t ->
-        if mem h l'
-          then setminus_inner r t l'
-          else setminus_inner (h::r) t l'
-  in
-    setminus_inner [] l l' 
+  let exclude = Hashtbl.create (length l') in
+    List.iter (fun x -> Hashtbl.replace exclude x ()) l';
+    fold_left (fun r x -> if Hashtbl.mem exclude x then r else x :: r) [] l
 
 let setminus_preserving_order l l' =
   rev (setminus l l')

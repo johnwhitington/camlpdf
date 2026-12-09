@@ -195,7 +195,7 @@ let walk_page_tree pdf exists =
                   end
               in
                 IntH.replace seen num ();
-                pages := num :: !pages;
+                pages =| num;
                 num
             end
           else
@@ -287,7 +287,7 @@ let putval w n v =
       let take = min (8 - w.nbits) !n in
         w.curr <- (w.curr lsl take) lor ((v lsr (!n - take)) land ((1 lsl take) - 1));
         w.nbits <- w.nbits + take;
-        n := !n - take;
+        n -= take;
         if w.nbits = 8 then
           begin
             Buffer.add_char w.buf (Char.chr w.curr);
@@ -308,7 +308,6 @@ let range a b = if a > b then [] else ilist a b
 
 let minimum l = fold_left min max_int l
 let maximum l = fold_left max min_int l
-let sum = fold_left ( + ) 0
 
 (* Fixed-width field for numbers we don't know until the end. Hint table
 offsets are 32 bits, so no file we can write needs more than ten digits. *)
@@ -352,23 +351,6 @@ let xref_stream_entry e =
       Bytes.set b 5 (Char.chr (f3 lsr 8));
       Bytes.set b 6 (Char.chr (f3 land 255));
       Bytes.to_string b
-
-(* Remove duplicates, keeping the first of each, in linear time. *)
-let dedupe l =
-  let seen = Hashtbl.create (List.length l) in
-    List.filter
-      (fun x -> if Hashtbl.mem seen x then false else (Hashtbl.add seen x (); true))
-      l
-
-(* Split a list into pieces of at most [n] elements. *)
-let rec chunks n l =
-  let rec take k acc = function
-    | x::xs when k > 0 -> take (k - 1) (x :: acc) xs
-    | rest -> (rev acc, rest)
-  in
-    match l with
-    | [] -> []
-    | _ -> let h, t = take n [] l in h :: chunks n t
 
 (* Encrypt a renumbered document, returning it and a password which will
 encrypt further objects for it with [Pdfcrypt.encrypt_object]. *)
@@ -511,7 +493,7 @@ let pdf_to_output
       in
         if changed then IntH.replace categories i c';
       match user with
-      | Page _ -> current := i :: !current
+      | Page _ -> current =| i
       | _ -> ()
   in
   (* One table of visited objects, cleared for each traversal: making a new one
@@ -578,7 +560,7 @@ let pdf_to_output
   let pageno i = snd (IntH.find categories i) in
   let sorted_all = sort compare (IntH.fold (fun k () acc -> k :: acc) all []) in
   let in_category c = List.filter (fun i -> category i = c) sorted_all in
-  let without x = List.filter (fun i -> i <> x) in
+  let without x = lose (eq x) in
   let by_page c =
     let a = Array.make npages [] in
       iter
@@ -661,17 +643,17 @@ let pdf_to_output
   let streams_rev = ref [] and nstreams = ref 0 in
   let item_of_object = Hashtbl.create 4096 in
   let items_of segment =
-    let direct = List.filter (fun i -> not (compressible i)) segment in
+    let direct = lose compressible segment in
       iter (fun i -> Hashtbl.replace item_of_object i (Direct i)) direct;
       map (fun i -> Direct i) direct
       @ map
           (fun members ->
              let k = !nstreams in
                incr nstreams;
-               streams_rev := members :: !streams_rev;
+               streams_rev =| members;
                iter (fun i -> Hashtbl.replace item_of_object i (ObjStm k)) members;
                ObjStm k)
-          (chunks 100 (List.filter compressible segment))
+          (splitinto 100 (List.filter compressible segment))
   in
   let part4i = items_of part4 in
   let part6i = flatten (map items_of part6_segments) in
@@ -1052,7 +1034,7 @@ let pdf_to_output
     iter (fun _ -> putval w 1 0) shared_lengths; (* No signatures *)
     align w;
   (* Outline hint table *)
-  let outline_items = dedupe (map item_of outline_part) in
+  let outline_items = setify_preserving_order (map item_of outline_part) in
   let outline_table_offset =
     match outline_items with
     | first::_ ->
