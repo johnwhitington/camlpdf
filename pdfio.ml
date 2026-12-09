@@ -572,7 +572,7 @@ let bytes_of_input_channel ch =
 let bytes_to_output_channel ch data =
   match data with
   | Short caml_bytes ->
-      output_string ch (Obj.magic caml_bytes : string)
+      output_bytes ch caml_bytes
   | Long _ as data ->
       let l = bytes_size data in
       let chunk = 65536 in

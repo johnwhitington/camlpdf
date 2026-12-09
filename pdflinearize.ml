@@ -279,7 +279,7 @@ let putbit w b =
 
 (* Write the [n]-bit value [v]. It is a bug in this module if it does not fit. *)
 let putval w n v =
-  if v < 0 || n < 0 || n > 32 || (n < 32 && v lsr n <> 0) || v > 0xFFFFFFFF then
+  if v < 0 || n < 0 || n > 32 || (n < 32 && v lsr n <> 0) || v lsr 31 > 1 then
     fail (Printf.sprintf "hint table value %i does not fit in %i bits" v n);
   (* Fill the current byte with as many bits as fit, repeatedly. *)
   let n = ref n in
@@ -312,7 +312,7 @@ let maximum l = fold_left max min_int l
 (* Fixed-width field for numbers we don't know until the end. Hint table
 offsets are 32 bits, so no file we can write needs more than ten digits. *)
 let pad10 n =
-  if n < 0 || n > 0xFFFFFFFF then fail "file too large to linearize";
+  if n < 0 || n lsr 31 > 1 then fail "file too large to linearize";
   let s = string_of_int n in s ^ String.make (10 - String.length s) ' '
 
 let xref_entry offset = Printf.sprintf "%010i 00000 n \n" offset
@@ -341,7 +341,7 @@ let xref_stream_entry e =
     | InUse offset -> (1, offset, 0)
     | InStream (s, i) -> (2, s, i)
   in
-    if f2 < 0 || f2 > 0xFFFFFFFF || f3 < 0 || f3 > 0xFFFF then
+    if f2 < 0 || f2 lsr 31 > 1 || f3 < 0 || f3 > 0xFFFF then
       fail "cross-reference stream entry out of range";
     let b = Bytes.create 7 in
       Bytes.set b 0 (Char.chr t);
