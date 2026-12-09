@@ -23,10 +23,20 @@ external sha_384 : string -> string = "camlpdf_caml_sha384"
 
 external sha_512 : string -> string = "camlpdf_caml_sha512"
 
+(* The C key setup only supports 128, 192 and 256 bit keys. For any other
+length it silently yields zero rounds, and encryption / decryption then reads
+far beyond the end of the expanded key. So we must reject such keys here. *)
+let check_aes_key_length key =
+  match Array.length key with
+  | 16 | 24 | 32 -> ()
+  | l -> raise (Invalid_argument (Printf.sprintf "AES key of bad length %i" l))
+
 let key_expansion nk key =
+  check_aes_key_length key;
   aes_cook_encrypt_key (string_of_int_array key)
 
 let key_expansion_decrypt nk key =
+  check_aes_key_length key;
   aes_cook_decrypt_key (string_of_int_array key)
 
 (* 40bit / 128bit Encryption/Decryption Primitives *)
