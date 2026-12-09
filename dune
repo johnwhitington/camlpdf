@@ -12,6 +12,6 @@
   (ocamlopt_flags (:standard -g))
   (foreign_stubs
     (language c)
-    (names flatestubs rijndael-alg-fst stubs-aes sha2 stubs-sha2)
+    (names flatestubs rijndael-alg-fst stubs-aes sha2 stubs-sha2 stubs-random)
     (extra_deps miniz.c miniz.h)
     (flags (:standard -g))))

@@ -29,11 +29,13 @@ let check_date d =
 let string_of_date d =
   check_date d;
   let ostr =
-    if d.hour_offset < 0 then
-      Printf.sprintf "-%02i'%02i'" (abs d.hour_offset) (abs d.minute_offset)
-    else if d.hour_offset > 0 then
-      Printf.sprintf "+%02i'%02i'" (abs d.hour_offset) (abs d.minute_offset)
-    else "Z"
+    if d.hour_offset = 0 && d.minute_offset = 0 then "Z" else
+      (* An offset of under an hour has its sign on the minutes. *)
+      let negative =
+        d.hour_offset < 0 || (d.hour_offset = 0 && d.minute_offset < 0)
+      in
+        Printf.sprintf "%c%02i'%02i'"
+          (if negative then '-' else '+') (abs d.hour_offset) (abs d.minute_offset)
   in
     Printf.sprintf
       "D:%04i%02i%02i%02i%02i%02i%s"
@@ -54,22 +56,26 @@ let date_of_string s =
             def, []
         | a::b::more -> safe_int_string [a;b], more
         | _ -> def, []
+      (* The offset from UT: Z, or a sign and hours, optionally followed by
+      minutes. The standard has +HH'mm (or +HH'mm' in older versions), but we
+      also accept +HHmm, +HH:mm and +HH, as written by various producers.
+      Anything else, or nothing, means UT. *)
       and parse_local_time cs =
-        let o_got, cs =
+        let digits cs =
           match cs with
-          | '+'::more -> 1, more
-          | '-'::more -> -1, more
-          | 'Z'::more -> 0, more
-          | _ -> 0, []
+          | a::b::more when isdigit a && isdigit b -> safe_int_string [a; b], more
+          | a::more when isdigit a -> safe_int_string [a], more
+          | _ -> 0, cs
         in
-          let h, cs = optional_twochar 0 cs in
-            match cs with
-            | [] -> ()
-            | _ ->
-                let m, cs = optional_twochar 0 (tl cs) in
-                  hour_offset := h;
-                  minute_offset := m;
-                  o := o_got
+          match cs with
+          | ('+' | '-' as sign)::more ->
+              let h, more = digits more in
+              let more = match more with ('\'' | ':')::more -> more | _ -> more in
+              let m, _ = digits more in
+                hour_offset := h;
+                minute_offset := m;
+                o := if sign = '+' then 1 else -1
+          | _ -> ()
       in
         let cs = explode s in
           let cs =

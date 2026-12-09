@@ -1437,20 +1437,48 @@ let name_of_encoding = function
   | Flate -> "/FlateDecode"
   | CCITT _ | CCITTG4 _ -> "/CCITTFaxDecode"
 
-(* Add an encoding to the dictionary d. *)
-let add_encoding length pdf encoding d =
-  let filter' =
+(* Add an encoding to the dictionary d, with decode parameters [parms] for it,
+if any. The new filter goes first in /Filter, so its parameters must go first in
+/DecodeParms, and any existing parameters must stay with their own filters: a
+single dictionary becomes an array, with null for filters which have none. *)
+let add_encoding ?parms len pdf encoding d =
+  let name = Pdf.Name (name_of_encoding encoding) in
+  let existing_filters =
     match Pdf.lookup_direct pdf "/Filter" d with
-    | None ->
-        Pdf.Name (name_of_encoding encoding)
-    | Some (Pdf.Name n) ->
-        Pdf.Array (Pdf.Name (name_of_encoding encoding)::[Pdf.Name n])
-    | Some (Pdf.Array a) ->
-        Pdf.Array (Pdf.Name (name_of_encoding encoding)::a)
+    | None -> []
+    | Some (Pdf.Name _ as n) -> [n]
+    | Some (Pdf.Array a) -> a
     | _ -> raise (Pdf.PDFError "Malformed /Filter")
   in
+  let filter' =
+    match existing_filters with [] -> name | a -> Pdf.Array (name::a)
+  in
+  (* The existing parameters, one per filter, or None if malformed. As when
+  decoding, the abbreviation /DP is accepted. *)
+  let existing_parms =
+    match Pdf.lookup_direct_orelse pdf "/DecodeParms" "/DP" d with
+    | None | Some Pdf.Null -> Some []
+    | Some (Pdf.Dictionary _ as p) -> Some [p]
+    | Some (Pdf.Array a) -> Some (map (Pdf.direct pdf) a)
+    | Some _ -> None
+  in
+  let set_parms p =
+    Pdf.add_dict_entry (Pdf.remove_dict_entry d "/DP") "/DecodeParms" p
+  in
+  let d =
+    match existing_filters, existing_parms, parms with
+    | [], _, None -> d (* Leave any stray /DecodeParms alone, as before. *)
+    | [], _, Some p -> set_parms p
+    | _, Some [], None -> d (* No filter has parameters. *)
+    | _, None, None -> d (* Malformed, and nothing to add. Leave alone. *)
+    | fs, existing, _ ->
+        let existing = match existing with Some l -> l | None -> [] in
+        let padding = many Pdf.Null (max 0 (length fs - length existing)) in
+        let p = match parms with Some p -> p | None -> Pdf.Null in
+          set_parms (Pdf.Array (p :: existing @ padding))
+  in
     Pdf.replace_dict_entry
-      (Pdf.add_dict_entry d "/Filter" filter') "/Length" (Pdf.Integer length)
+      (Pdf.add_dict_entry d "/Filter" filter') "/Length" (Pdf.Integer len)
 
 (* Find the encoding function. *)
 let encoder_of_encoding = function
@@ -1467,37 +1495,33 @@ let process_prediction_data predictor predictor_columns d =
     PNGUp -> encode_predictor 12 1 8 predictor_columns d
   | _ -> raise (Pdf.PDFError "process_prediction_data")
 
-let process_prediction predictor predictor_columns stream =
-  match stream with
-    {contents = d, Pdf.Got s} ->
-      begin match predictor with
-        Some PNGUp ->
-          let data =
-            process_prediction_data PNGUp predictor_columns s
-          and d' =
-            let decodeparms =
-              Pdf.Dictionary
-                [("/Columns", Pdf.Integer predictor_columns);
-                 ("/Predictor", Pdf.Integer 12)]
-            in
-              Pdf.add_dict_entry d "/DecodeParms" decodeparms
-          in
-            (d', data)
-      | _ -> raise (Pdf.PDFError "Encode predictor not supported")
-      end
-  | _ -> assert false
+(* Apply a predictor to stream data. Returns the decode parameters for the
+filter which will be added on top of it, and the new data. *)
+let process_prediction predictor predictor_columns s =
+  match predictor with
+  | PNGUp ->
+      let data = process_prediction_data PNGUp predictor_columns s
+      and decodeparms =
+        Pdf.Dictionary
+          [("/Columns", Pdf.Integer predictor_columns);
+           ("/Predictor", Pdf.Integer 12)]
+      in
+        (decodeparms, data)
+  | _ -> raise (Pdf.PDFError "Encode predictor not supported")
 
 (* Encode a PDF stream with an encoding. *)
 let encode_pdfstream pdf encoding ?(only_if_smaller=false) ?predictor ?(predictor_columns = 1) stream =
   Pdf.getstream stream;
   match stream with
   | Pdf.Stream ({contents = d, Pdf.Got s} as stream) ->
-      let d', predicted =
-        if predictor <> None
-          then process_prediction predictor predictor_columns stream
-          else d, s
+      let parms, predicted =
+        match predictor with
+        | Some p ->
+            let parms, data = process_prediction p predictor_columns s in
+              Some parms, data
+        | None -> None, s
       in
         let data = encoder_of_encoding encoding predicted in
-          let d'' = add_encoding (bytes_size data) pdf encoding d' in
+          let d'' = add_encoding ?parms (bytes_size data) pdf encoding d in
             if not only_if_smaller || bytes_size data + 20 < bytes_size s then stream := d'', Pdf.Got data
   | _ -> raise (Pdf.PDFError "Pdf.encode_pdfstream: malformed Stream")

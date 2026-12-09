@@ -2,21 +2,15 @@
 
 ## 3.0 (unreleased)
 
-- CCITT Group 4 encoder is now native, no longer requiring imagemagick
-- Remove ?im argument from Pdfcodec.encode_ccittg4 and
-  Pdfcodec.encode_pdfstream (incompatible change)
-- Remove Pdfcodec.pdf_of_file (incompatible change)
-- New module Pdflinearize writes linearized files, optionally encrypted, and
-  optionally with object streams
-- New function Pdfcrypt.encrypt_object encrypts one object for an already
-  encrypted document
-- Pdfwrite exports file_header, output_object, object_length and
-  string_of_trailerdict for use by other writers
-- Fix: a reference to a missing object could be made to point to an
-  unrelated object when Pdfwrite or Pdf.renumber renumbered objects. It now
-  becomes null.
-- Fix: /EncryptMetadata false exempted every metadata stream from encryption,
-  rather than only the document-level metadata stream given in the catalog.
+- CCITT Group 4 encoder is now native
+- Write linearized files
+- On 64-bit platforms, whole numbers beyond the range of an OCaml int
+  were written as garbage (e.g 1e20 as -1).
+- Encryption keys, salts and initialisation vectors now come from
+  the operating system's cryptographically secure random number generator
+  (new C stub stubs-random.c), rather than OCaml's Random module, which is
+  not cryptographically secure.
+- Pdfdate.date_of_string lost a time zone offset given as hours only
 
 ## 2.9.4 (December 2026)
 

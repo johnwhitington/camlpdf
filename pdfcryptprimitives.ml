@@ -67,18 +67,23 @@ let crypt key data =
     done;
     out
 
+(* Seeds the Random module, which other modules use for things which need not be
+unpredictable, such as document IDs. *)
 let _ = Random.self_init ()
 
-(* Random initialisation vector *)
-let ran255 () =
-  Random.int 255
+external random_bytes_c : int -> string = "camlpdf_caml_random_bytes"
 
+(* Cryptographically secure random bytes, from the operating system, for keys,
+salts and initialisation vectors. Raises [Failure] if there is no secure source.
+OCaml's Random module must not be used for these: it is not cryptographically
+secure, and the IVs it would produce are stored unencrypted in the file. *)
+let random_bytes n =
+  let s = random_bytes_c n in
+    if String.length s <> n then failwith "Pdfcryptprimitives.random_bytes" else s
+
+(* Random initialisation vector *)
 let mkiv () =
-  let r = ran255 in
-    [| r (); r (); r (); r ();
-       r (); r (); r (); r ();
-       r (); r (); r (); r ();
-       r (); r (); r (); r () |]
+  int_array_of_string (random_bytes 16)
 
 (* These two functions strip the padding from a stream once it's been decoded.*)
 let get_padding s =

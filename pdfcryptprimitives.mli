@@ -40,6 +40,11 @@ val sha384_string : string -> string
 (** SHA512 digest of a string *)
 val sha512_string : string -> string
 
+(** [random_bytes n] returns [n] cryptographically secure random bytes from the
+operating system, for use as keys, salts and initialisation vectors. Raises
+[Failure] if no secure source of random numbers is available. *)
+val random_bytes : int -> string
+
 (** Types of encryption *)
 type encryption = 
   | ARC4 of int * int

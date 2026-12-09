@@ -60,29 +60,37 @@ type writeout =
 (* Format a real number.
 
 We want real numbers with no exponents (format compliance), and no trailing
-zeroes (compactness). In addition, on 32 bit systems, we now read in
-numbers > 2^30 or < -2^30 as floating point values so that we can preserve
-them. We should write such numbers out as integers too. But int_of_float gives
-the wrong answer here. So we must pre-check and produce an integer instead. *)
+zeroes (compactness). Whole numbers are written as integers. Those outside the
+range of an OCaml int (on any platform: numbers beyond it are read as floats so
+that they are preserved) cannot go through int_of_float, which would overflow,
+so are written out in full with "%.0f", which is exact. The same is done for
+any other number which "%.12g" would give an exponent. PDF has no syntax for
+NaN or infinity, so NaN is written as 0, and an infinity as the largest real
+allowed by the implementation limits of the PDF standard. *)
 
-let max_int_float = float_of_int max_int
+let max_int_float = float_of_int max_int (* 2^62 or 2^30: exactly representable *)
 let min_int_float = float_of_int min_int
+
+let pdf_max_real = 3.403e38
 
 external format_float: string -> float -> string
   = "caml_format_float"
 
-let format_real x =
+let format_finite_real x =
   if Float.is_integer x then
-   begin
-    if Sys.word_size = 32 && (x > max_int_float || x < min_int_float) then
-      implode (all_but_last (explode (string_of_float x)))
-    else
-      string_of_int (int_of_float x)
-   end
+    if x >= min_int_float && x < max_int_float
+      then string_of_int (int_of_float x)
+      else format_float "%.0f" x
   else
-    if x < 0.0001 && x > -. 0.0001
-      then format_float "%f" x
-      else format_float "%.12g" x
+    if x < 0.0001 && x > -. 0.0001 then format_float "%f" x else
+      let s = format_float "%.12g" x in
+        if String.contains s 'e' then format_float "%.0f" x else s
+
+let format_real x =
+  match classify_float x with
+  | FP_nan -> "0"
+  | FP_infinite -> format_finite_real (if x > 0. then pdf_max_real else -. pdf_max_real)
+  | FP_normal | FP_subnormal | FP_zero -> format_finite_real x
 
 (* Character codes in a name < 33 or > 126 are replaced with hashed combinations
 (e.g #20 for space). If the name contains the null character, a warning is printed. *)
