@@ -104,6 +104,29 @@ let string_of_pdf : (Pdf.pdfobject -> string) ref = ref (function _ -> "")
 
 
 
+(* Objects which came from an object stream have been decrypted with it, and
+must not be decrypted again. An object which is not in the document (for
+example, one being encrypted by [encrypt_object]) is not one of those. *)
+let already_decrypted pdf obj =
+  match Pdf.pdfobjmap_find obj pdf.Pdf.objects.Pdf.pdfobjects with
+  | {contents = Pdf.ParsedAlreadyDecrypted _}, _ -> true
+  | _ -> false
+  | exception Not_found -> false
+
+(* /EncryptMetadata false exempts only the document-level metadata stream: the
+one the catalog's /Metadata entry refers to. *)
+let root_metadata_objnum pdf =
+  try
+    match Pdf.lookup_obj pdf pdf.Pdf.root with
+    | Pdf.Dictionary d ->
+        begin match lookup "/Metadata" d with
+        | Some (Pdf.Indirect i) -> Some i
+        | _ -> None
+        end
+    | _ -> None
+  with
+    _ -> None
+
 let rec decrypt
   crypt_type pdf no_encrypt_metadata encrypt obj gen key keylength r
   file_encryption_key l
@@ -112,11 +135,8 @@ let rec decrypt
   | Pdf.String s ->
       (* Avoid decrypting an object which came from an object stream, since the
       object stream has been decrypted en-masse already. *)
-      begin match
-        fst (Pdf.pdfobjmap_find obj pdf.Pdf.objects.Pdf.pdfobjects)
-      with
-      | {contents = Pdf.ParsedAlreadyDecrypted _} -> Pdf.String s
-      | _ (* Will always be Parsed for now...*) ->
+      if already_decrypted pdf obj then Pdf.String s else
+      begin
         let f =
           (if crypt_type = Pdfcryptprimitives.AESV2 then
             (if encrypt
@@ -149,22 +169,16 @@ let rec decrypt
          crypt_type pdf no_encrypt_metadata encrypt obj gen key keylength r
          file_encryption_key stream
   | Pdf.Array a ->
-      begin match
-        fst (Pdf.pdfobjmap_find obj pdf.Pdf.objects.Pdf.pdfobjects)
-      with
-      | {contents = Pdf.ParsedAlreadyDecrypted _} -> Pdf.Array a
-      | _ ->
+      if already_decrypted pdf obj then Pdf.Array a else
+      begin
           Pdf.recurse_array
             (decrypt crypt_type pdf no_encrypt_metadata encrypt obj
              gen key keylength r file_encryption_key)
             a
       end
   | Pdf.Dictionary d ->
-      begin match
-        fst (Pdf.pdfobjmap_find obj pdf.Pdf.objects.Pdf.pdfobjects)
-      with
-      | {contents = Pdf.ParsedAlreadyDecrypted _} -> Pdf.Dictionary d
-      | _ ->
+      if already_decrypted pdf obj then Pdf.Dictionary d else
+      begin
           Pdf.recurse_dict
             (decrypt crypt_type pdf no_encrypt_metadata encrypt obj
              gen key keylength r file_encryption_key)
@@ -172,7 +186,7 @@ let rec decrypt
       end
   | x -> x
 
-and is_identity no_encrypt_metadata pdf d =
+and is_identity no_encrypt_metadata pdf obj d =
   let identity_crypt_filter_present =
     match Pdf.lookup_direct pdf "/Filter" d with
     | Some (Pdf.Name "/Crypt")
@@ -191,8 +205,9 @@ and is_identity no_encrypt_metadata pdf d =
         end
     | _ -> false
   in
-    (no_encrypt_metadata &&
-       (match
+    (no_encrypt_metadata
+     && Some obj = root_metadata_objnum pdf
+     && (match
           Pdf.lookup_direct pdf "/Type" d with
             Some (Pdf.Name "/Metadata") -> true
           | _ -> false))
@@ -204,7 +219,7 @@ and decrypt_stream
 =
   begin match stream with
   | Pdf.Stream {contents = (Pdf.Dictionary dict as d, data)} ->
-      if is_identity no_encrypt_metadata pdf d then stream else
+      if is_identity no_encrypt_metadata pdf obj d then stream else
         let data' =
           let rec f unhashed_key key data =
             let crypt =
@@ -1204,3 +1219,52 @@ let recrypt_pdf ?(renumber=true) pdf pw =
       try recrypt_pdf_user pdf pw with _ -> recrypt_pdf_owner pdf pw
     with
       _ -> raise (Pdf.PDFError "recrypt_pdf failed. Wrong password?")
+
+(* Encrypt a single object, as object [objnum], generation 0, of a document
+which is already encrypted. The key is found from the document's /Encrypt
+dictionary and /ID, and the user or owner password. *)
+let encrypt_object pw pdf objnum obj =
+  let encrypt_dict =
+    match Pdf.lookup_direct pdf "/Encrypt" pdf.Pdf.trailerdict with
+    | Some d -> d
+    | None -> raise (Pdf.PDFError "encrypt_object: document not encrypted")
+  in
+  let crypt_type, u, o, p, id, ue, oe = get_encryption_values pdf in
+  let r, keylength =
+    match crypt_type with
+    | Pdfcryptprimitives.AESV2 -> 4, 128
+    | Pdfcryptprimitives.AESV3 iso -> (if iso then 6 else 5), 256
+    | Pdfcryptprimitives.ARC4 (k, r) -> r, k
+  in
+  let no_encrypt_metadata =
+    match Pdf.lookup_direct pdf "/EncryptMetadata" encrypt_dict with
+    | Some (Pdf.Boolean false) -> true
+    | _ -> false
+  in
+  let bad () = raise (Pdf.PDFError "encrypt_object: bad password") in
+  let key, file_encryption_key =
+    if r = 5 || r = 6 then
+      let iso = r = 6 in
+      let fek =
+        if authenticate_user_password_aesv3 iso (make_utf8 pw) u then
+          match ue with
+          | Some ue -> string_of_bytes (file_encryption_key_aesv3_user iso (make_utf8 pw) u ue)
+          | None -> raise (Pdf.PDFError "encrypt_object: no /UE")
+        else
+          match key_or_user_password_from_owner pw pdf with
+          | Some (k, _) -> k
+          | None -> bad ()
+      in
+        int_array_of_string fek, Some fek
+    else
+      let user_pw =
+        if authenticate_user no_encrypt_metadata pw r u o p id keylength then pw else
+          match key_or_user_password_from_owner pw pdf with
+          | Some (_, upw) when authenticate_user no_encrypt_metadata upw r u o p id keylength -> upw
+          | _ -> bad ()
+      in
+        find_key no_encrypt_metadata user_pw r o p id keylength, None
+  in
+    decrypt
+      crypt_type pdf no_encrypt_metadata true objnum 0 key keylength r
+      file_encryption_key obj

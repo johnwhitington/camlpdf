@@ -86,3 +86,28 @@ val make_pdf_string : string -> string
 (** Convert an internal name (beginning with '/') to PDF name syntax, escaping
 characters with #xx where required. *)
 val make_pdf_name : string -> string
+
+(** {2 Low-level functions for other writers}
+
+These are used by {!Pdflinearize}, which lays out a file itself. In each,
+[changetable] maps old object numbers to new ones; references not in it are
+written unchanged. *)
+
+(** The [%PDF-x.y] header and binary comment line. *)
+val file_header : Pdf.t -> string
+
+(** [output_object o changetable n obj] writes [obj] as indirect object
+number [n], i.e. [n 0 obj ... endobj]. References are renumbered by
+[changetable]. If it is empty, they are written unchanged. Otherwise it must
+map every object in the file, and a reference to a number it does not contain
+is written as [null]. The same applies to [object_length] and
+[string_of_trailerdict]. *)
+val output_object : Pdfio.output -> (int, int) Hashtbl.t -> int -> Pdf.pdfobject -> unit
+
+(** The exact number of bytes [output_object] would write for the same
+arguments. Stream data is not loaded, unless it must be decrypted to find its
+length. The stream's /Length is not checked: it must be correct. *)
+val object_length : (int, int) Hashtbl.t -> int -> Pdf.pdfobject -> int
+
+(** A trailer dictionary as a string, with the /ID strings in hexadecimal. *)
+val string_of_trailerdict : (int, int) Hashtbl.t -> Pdf.pdfobject -> string

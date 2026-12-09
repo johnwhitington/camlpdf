@@ -190,17 +190,34 @@ and strings_of_pdf ?(hex=false) f changetable = function
       f (WString "<<");
       strings_of_dictionary ~hex f changetable entries;
       f (WString ">>");
+  | Pdf.Stream {contents = (dict, Pdf.ToGet t)}
+    when (match Pdf.crypt_of_toget t with Pdf.ToDecrypt _ -> true | _ -> false) ->
+      (* A stream still to be decrypted. Decryption can change its length (AES
+      removes an initialisation vector and padding), so the /Length in the
+      dictionary would be wrong. Decrypt a copy, which corrects the /Length,
+      so that the document doesn't keep the decrypted data. *)
+      let copy = Pdf.Stream (ref (dict, Pdf.ToGet t)) in
+        Pdf.getstream copy;
+        strings_of_pdf ~hex f changetable copy
   | Pdf.Stream {contents = (dict, data)} ->
       strings_of_pdf ~hex f changetable dict;
       f (WString "\010stream\010");
       f (WStream data);
       f (WString "\010endstream");
   | Pdf.Indirect n ->
-      let n' =
-        try Hashtbl.find changetable n with Not_found -> n
-      in
-        f (WString (string_of_int n'));
-        f (WString " 0 R")
+      begin match Hashtbl.find changetable n with
+      | n' ->
+          f (WString (string_of_int n'));
+          f (WString " 0 R")
+      | exception Not_found ->
+          (* An empty change table means no renumbering. Otherwise it maps
+          every object in the file, so [n] does not exist: the reference is
+          null. Keeping [n] might make it point to whichever object has been
+          renumbered to [n]. *)
+          if Hashtbl.length changetable = 0
+            then (f (WString (string_of_int n)); f (WString " 0 R"))
+            else f (WString "null")
+      end
 
 (* Produce a single string from a PDF object. *)
 let b = Buffer.create 100
@@ -283,6 +300,34 @@ let crypt_if_necessary pdf = function
 let flatten_W o = function
  | WString s -> o.output_string s
  | WStream data -> output_stream o (Pdf.Stream {contents = Pdf.Null, data})
+
+(* Low-level functions used by Pdflinearize, which lays out a file itself and
+so must know exactly how many bytes each object will occupy. *)
+let file_header = header
+
+let output_object o changetable n obj =
+  strings_of_pdf_object (flatten_W o) (n, obj) n changetable
+
+let object_length changetable n obj =
+  let l = ref 0 in
+    strings_of_pdf_object
+      (function
+       | WString s -> l += String.length s
+       | WStream (Pdf.Got data) -> l += bytes_size data
+       | WStream (Pdf.ToGet t) ->
+           (* Streams still to be decrypted were decrypted (as a copy) by
+           strings_of_pdf, so this is the length to be copied. *)
+           l += Pdf.length_of_toget t)
+      (n, obj) n changetable;
+    !l
+
+let string_of_trailerdict changetable d =
+  let b = Buffer.create 256 in
+    strings_of_pdf
+      ~hex:true
+      (function WString s -> Buffer.add_string b s | WStream _ -> ())
+      changetable d;
+    Buffer.contents b
 
 (* Functions for object streams. NB no attempt is made to catch objects which
 shouldn't be in a stream - this is the responsibility of the caller. *)

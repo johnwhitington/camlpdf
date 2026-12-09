@@ -60,6 +60,7 @@ let toget ?(crypt = NoChange) input position length =
   {input = input; position = position; length = length; crypt = crypt}
 
 let length_of_toget t = t.length
+let crypt_of_toget t = t.crypt
 let position_of_toget t = t.position
 let input_of_toget t = t.input
 
@@ -802,42 +803,51 @@ let page_reference_numbers pdf =
 
 (* Renumber an object given a change table (A hash table mapping old to new
 numbers). *)
-let rec renumber_object_parsed ~preserve_order pdf changes = function
+(* [nullify i] is true for a reference which is not in the change table but
+must be replaced by [Null] because it is dangling and its number is about to be
+given to another object. *)
+let rec renumber_object_parsed_inner ~preserve_order ~nullify pdf changes = function
   | Indirect i ->
-      let i' =
-        match tryfind changes i with
-        | Some x -> x
-        | None -> i (*r A dangling indirect is valid. *)
-      in
-        Indirect i'
+      begin match tryfind changes i with
+      | Some x -> Indirect x
+      | None ->
+          (*r A dangling indirect is valid, unless renumbering would make it
+              point to some other object. *)
+          if nullify i then Null else Indirect i
+      end
   | Array a ->
-      recurse_array (renumber_object_parsed ~preserve_order pdf changes) a
+      recurse_array (renumber_object_parsed_inner ~preserve_order ~nullify pdf changes) a
   | Dictionary d ->
-      recurse_dict ~preserve_order (renumber_object_parsed ~preserve_order pdf changes) d
+      recurse_dict ~preserve_order (renumber_object_parsed_inner ~preserve_order ~nullify pdf changes) d
   | Stream {contents = (p, s)} ->
-      Stream {contents = renumber_object_parsed ~preserve_order pdf changes p, s}
+      Stream {contents = renumber_object_parsed_inner ~preserve_order ~nullify pdf changes p, s}
   | pdfobject -> pdfobject
 
-let rec check_object_contains_renumbering changes = function
+let renumber_object_parsed ~preserve_order pdf changes =
+  renumber_object_parsed_inner ~preserve_order ~nullify:(fun _ -> false) pdf changes
+
+let rec check_object_contains_renumbering ~nullify changes = function
   | Indirect i ->
-      begin match tryfind changes i with | Some x -> true | None -> false end
+      begin match tryfind changes i with | Some x -> true | None -> nullify i end
   | Array a ->
-      List.exists (check_object_contains_renumbering changes) a
+      List.exists (check_object_contains_renumbering ~nullify changes) a
   | Dictionary d ->
-      List.exists (fun (_, x) -> check_object_contains_renumbering changes x) d
+      List.exists (fun (_, x) -> check_object_contains_renumbering ~nullify changes x) d
   | Stream {contents = (Dictionary p, _)} ->
-      List.exists (fun (_, x) -> check_object_contains_renumbering changes x) p
+      List.exists (fun (_, x) -> check_object_contains_renumbering ~nullify changes x) p
   | pdfobject -> false
 
-let renumber_object ?(preserve_order=false) pdf changes objnum = function
-  | ToParse -> 
-      let o = parse_lazy pdf objnum in
-        if check_object_contains_renumbering changes o then renumber_object_parsed ~preserve_order pdf changes o else o
-  | ToParseFromObjectStream (themap, s, _, func) ->
-      let o = parse_delayed_object_stream themap objnum s pdf func in
-        if check_object_contains_renumbering changes o then renumber_object_parsed ~preserve_order pdf changes o else o
-  | Parsed obj | ParsedAlreadyDecrypted obj ->
-      if check_object_contains_renumbering changes obj then renumber_object_parsed ~preserve_order pdf changes obj else obj
+let renumber_object ?(preserve_order=false) ~nullify pdf changes objnum o =
+  let f o =
+    if check_object_contains_renumbering ~nullify changes o
+      then renumber_object_parsed_inner ~preserve_order ~nullify pdf changes o
+      else o
+  in
+    match o with
+    | ToParse -> f (parse_lazy pdf objnum)
+    | ToParseFromObjectStream (themap, s, _, func) ->
+        f (parse_delayed_object_stream themap objnum s pdf func)
+    | Parsed obj | ParsedAlreadyDecrypted obj -> f obj
 
 (* Renumber a PDF's objects to 1...n. *)
 
@@ -851,14 +861,22 @@ let changes pdf =
       
 (* Perform all renumberings given by a change table. *)
 let renumber ?(preserve_order=false) change_table pdf =
+  (* A reference to an object which does not exist is null. If we leave it
+  alone, but renumber some other object to its number, it would point to that
+  object instead. So such references become null. *)
+  let targets = Hashtbl.create (Hashtbl.length change_table) in
+    Hashtbl.iter (fun _ v -> Hashtbl.replace targets v ()) change_table;
+  let nullify i =
+    Hashtbl.mem targets i && not (Hashtbl.mem pdf.objects.pdfobjects i)
+  in
   let root' =
     match tryfind change_table pdf.root with Some x -> x | None -> pdf.root
   and trailerdict' =
-    renumber_object ~preserve_order pdf change_table 0 (Parsed pdf.trailerdict)
+    renumber_object ~preserve_order ~nullify pdf change_table 0 (Parsed pdf.trailerdict)
   and objects' =
     let nums, objs = split (list_of_objs pdf) in
       let objs' =
-        map2 (renumber_object ~preserve_order pdf change_table) nums objs
+        map2 (renumber_object ~preserve_order ~nullify pdf change_table) nums objs
       in let nums' =
         map
           (function k ->

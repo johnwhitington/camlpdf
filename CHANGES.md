@@ -6,6 +6,17 @@
 - Remove ?im argument from Pdfcodec.encode_ccittg4 and
   Pdfcodec.encode_pdfstream (incompatible change)
 - Remove Pdfcodec.pdf_of_file (incompatible change)
+- New module Pdflinearize writes linearized files, optionally encrypted, and
+  optionally with object streams
+- New function Pdfcrypt.encrypt_object encrypts one object for an already
+  encrypted document
+- Pdfwrite exports file_header, output_object, object_length and
+  string_of_trailerdict for use by other writers
+- Fix: a reference to a missing object could be made to point to an
+  unrelated object when Pdfwrite or Pdf.renumber renumbered objects. It now
+  becomes null.
+- Fix: /EncryptMetadata false exempted every metadata stream from encryption,
+  rather than only the document-level metadata stream given in the catalog.
 
 ## 2.9.4 (December 2026)
 

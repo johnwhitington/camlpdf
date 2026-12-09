@@ -326,6 +326,7 @@ type toget_crypt =
   | ToDecrypt of deferred_encryption
 
 val length_of_toget : toget -> int
+val crypt_of_toget : toget -> toget_crypt
 val input_of_toget : toget -> Pdfio.input
 val position_of_toget : toget -> int
 val toget : ?crypt:toget_crypt -> Pdfio.input -> int -> int -> toget

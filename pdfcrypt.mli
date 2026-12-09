@@ -51,6 +51,13 @@ val encrypt_pdf_AES256 : bool -> string -> string -> permission list -> Pdf.t ->
 (** Encrypt a file using the AESV4 (ISO) Crypt filter *)
 val encrypt_pdf_AES256ISO : bool -> string -> string -> permission list -> Pdf.t -> Pdf.t
 
+(** [encrypt_object password pdf objnum obj] encrypts [obj] as object number
+[objnum], generation 0, of [pdf], which must already be encrypted: it has an
+/Encrypt dictionary and an /ID. The password may be the user or owner password.
+This lets a writer add an object, such as a linearization hint stream, to a
+document after the rest of it has been encrypted. *)
+val encrypt_object : string -> Pdf.t -> int -> Pdf.pdfobject -> Pdf.pdfobject
+
 (**/**)
 
 (* For inter-module recursion...*)
