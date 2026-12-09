@@ -13,6 +13,14 @@ let position e l = position_gen 0 e l
 
 let position_1 e l = position_gen 1 e l
 
+(* Does [x] (of length [xlen]) occur in [s] at position [p]? *)
+let matches_at s p x xlen =
+  p + xlen <= String.length s &&
+    let rec loop i =
+      i = xlen || (s.[p + i] = x.[i] && loop (i + 1))
+    in
+      loop 0
+
 (* Replace all instances of x with x' in s *)
 let string_replace_all x x' s =
   if x = "" then s else
@@ -21,12 +29,9 @@ let string_replace_all x x' s =
     and xlen = String.length x in
       let output = Buffer.create (slen * 2) in
         while !p < slen do
-          try
-            if String.sub s !p xlen = x
-              then (Buffer.add_string output x'; p := !p + xlen)
-              else (Buffer.add_char output s.[!p]; incr p)
-          with
-            _ -> Buffer.add_char output s.[!p]; incr p
+          if matches_at s !p x xlen
+            then (Buffer.add_string output x'; p := !p + xlen)
+            else (Buffer.add_char output s.[!p]; incr p)
         done;
         Buffer.contents output
 
@@ -37,12 +42,9 @@ let string_replace_all_lazy x x' s =
     and xlen = String.length x in
       let output = Buffer.create (slen * 2) in
         while !p < slen do
-          try
-            if String.sub s !p xlen = x
-              then (Buffer.add_string output (x' ()); p := !p + xlen)
-              else (Buffer.add_char output s.[!p]; incr p)
-          with
-            _ -> Buffer.add_char output s.[!p]; incr p
+          if matches_at s !p x xlen
+            then (Buffer.add_string output (x' ()); p := !p + xlen)
+            else (Buffer.add_char output s.[!p]; incr p)
         done;
         Buffer.contents output
 
@@ -287,7 +289,7 @@ let lastchar s =
 let explode s =
   let l = ref [] in
     for p = String.length s downto 1 do
-      l := String.unsafe_get s (p - 1)::!l
+      l := s.[p - 1]::!l
     done;
     !l
 
@@ -296,7 +298,7 @@ let implode l =
   let s = Bytes.create (length l) in
     let rec list_loop x = function
        [] -> ()
-     | i::t -> Bytes.unsafe_set s x i; list_loop (x + 1) t
+     | i::t -> Bytes.set s x i; list_loop (x + 1) t
     in
       list_loop 0 l;
       Bytes.to_string s
@@ -473,8 +475,8 @@ let rec lookup_failnull k' = function
 (* Add something to a dictionary, replacing it if it's already there. *)
 let add k' v d =
   let rec add_inner r k' v = function
-    | [] -> (k', v)::r
-    | (k, _)::t when k = k' -> r @ ((k', v)::t)
+    | [] -> (k', v)::rev r
+    | (k, _)::t when k = k' -> List.rev_append r ((k', v)::t)
     | h::t -> add_inner (h::r) k' v t
   in
     add_inner [] k' v d
@@ -886,7 +888,7 @@ let select_many ns l =
       (fun n ->
          if n < 1 || n > Array.length a
            then raise (Invalid_argument "Pdfutil.select")
-           else Array.unsafe_get a (n - 1))
+           else a.(n - 1))
       ns
 
 (* Replace the nth element of a list (first is element 1) *)
