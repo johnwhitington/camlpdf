@@ -1191,4 +1191,25 @@ let pdf_to_file
     begin try pdf_to_channel ?object_streams ?compress_objstm ?encrypt ?recrypt pdf ch; close_out ch with
       e -> close_out_noerr ch; (try Sys.remove temp with _ -> ()); raise e
     end;
-    Sys.rename temp filename
+    (* On Windows, renaming over a file which is open (for example, the input
+       file, if read lazily, or a file open in a viewer) fails. In that case, we
+       copy the temporary file over the target instead, as Pdfwrite does. *)
+    try Sys.rename temp filename with
+      Sys_error _ ->
+        let copy () =
+          let ic = open_in_bin temp in
+            try
+              let oc = open_out_bin filename in
+                try
+                  let buf = Bytes.create 65536 in
+                  let rec loop () =
+                    let n = input ic buf 0 65536 in
+                      if n > 0 then (output oc buf 0 n; loop ())
+                  in
+                    loop ();
+                    close_out oc;
+                    close_in ic
+                with e -> close_out_noerr oc; raise e
+            with e -> close_in_noerr ic; raise e
+        in
+          Fun.protect ~finally:(fun () -> try Sys.remove temp with _ -> ()) copy
