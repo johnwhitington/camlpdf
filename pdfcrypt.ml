@@ -128,8 +128,18 @@ let root_metadata_objnum pdf =
   with
     _ -> None
 
+(* Encrypting a stream's data may be deferred, so that it can be done in parallel
+with others: see process_cryption. [work] does the encryption, touching nothing
+but what it holds, so may run on any domain. [finish] puts its result in the
+stream, and must be called on the calling domain. [size] is the amount of data
+to be read or encrypted. Until [finish] is called, the stream's data is empty. *)
+type deferred_job =
+  {size : int;
+   work : unit -> Pdfio.bytes;
+   finish : Pdfio.bytes -> unit}
+
 let rec decrypt
-  crypt_type pdf no_encrypt_metadata encrypt obj gen key keylength r
+  ?defer crypt_type pdf no_encrypt_metadata encrypt obj gen key keylength r
   file_encryption_key l
 =
   match l with
@@ -167,13 +177,13 @@ let rec decrypt
       end
   | (Pdf.Stream _) as stream ->
       decrypt_stream
-         crypt_type pdf no_encrypt_metadata encrypt obj gen key keylength r
+         ?defer crypt_type pdf no_encrypt_metadata encrypt obj gen key keylength r
          file_encryption_key stream
   | Pdf.Array a ->
       if already_decrypted pdf obj then Pdf.Array a else
       begin
           Pdf.recurse_array
-            (decrypt crypt_type pdf no_encrypt_metadata encrypt obj
+            (decrypt ?defer crypt_type pdf no_encrypt_metadata encrypt obj
              gen key keylength r file_encryption_key)
             a
       end
@@ -181,7 +191,7 @@ let rec decrypt
       if already_decrypted pdf obj then Pdf.Dictionary d else
       begin
           Pdf.recurse_dict
-            (decrypt crypt_type pdf no_encrypt_metadata encrypt obj
+            (decrypt ?defer crypt_type pdf no_encrypt_metadata encrypt obj
              gen key keylength r file_encryption_key)
             d
       end
@@ -223,13 +233,57 @@ and is_identity no_encrypt_metadata pdf obj r d =
     || identity_crypt_filter_present
 
 and decrypt_stream
-  crypt_type pdf no_encrypt_metadata encrypt obj gen key keylength r
+  ?defer crypt_type pdf no_encrypt_metadata encrypt obj gen key keylength r
   file_encryption_key stream
 =
   begin match stream with
   | Pdf.Stream {contents = (Pdf.Dictionary dict as d, data)} ->
       if is_identity no_encrypt_metadata pdf obj r d then stream else
+        (* Deferred encryption. The data is read here, on the calling domain,
+        and so is the initialisation vector made. The work decrypts it if it was
+        still to be decrypted, as getstream would, then encrypts it. *)
+        let defer_encryption key data =
+          let firstblock =
+            match crypt_type with
+            | Pdfcryptprimitives.AESV2 | Pdfcryptprimitives.AESV3 _ ->
+                Some (int_array_of_string (Pdfcryptprimitives.random_bytes 16))
+            | _ -> None
+          in
+          let encrypt_data plain =
+            match crypt_type with
+            | Pdfcryptprimitives.AESV2 -> Pdfcryptprimitives.aes_encrypt_data ?firstblock 4 key plain
+            | Pdfcryptprimitives.AESV3 _ -> Pdfcryptprimitives.aes_encrypt_data ?firstblock 8 key plain
+            | _ -> Pdfcryptprimitives.crypt key plain
+          in
+            match data with
+            | Pdf.Got plain ->
+                (bytes_size plain, fun () -> encrypt_data plain)
+            | Pdf.ToGet toget ->
+                let l = Pdf.length_of_toget toget in
+                  if l = 0 then (0, fun () -> encrypt_data (mkbytes 0)) else
+                    let raw =
+                      Pdfio.bytes_of_input
+                        (Pdf.input_of_toget toget) (Pdf.position_of_toget toget) l
+                    and crypt = Pdf.crypt_of_toget toget in
+                      (l, fun () -> encrypt_data (Pdf.process_deferred_cryption crypt raw))
+        in
+        let deferred =
+          match defer with
+          | Some _ when encrypt ->
+              if r = 5 || r = 6 then
+                begin match file_encryption_key with
+                | Some k -> Some (defer_encryption (int_array_of_string k) data)
+                | None -> raise (Pdf.PDFError "decrypt: no key C")
+                end
+              else
+                Some
+                  (defer_encryption
+                    (Pdfcryptprimitives.find_hash crypt_type (i32ofi obj) (i32ofi gen) key keylength)
+                    data)
+          | _ -> None
+        in
         let data' =
+          match deferred with Some _ -> Pdf.Got (mkbytes 0) | None ->
           let rec f unhashed_key key data =
             let crypt =
               Pdf.ToDecrypt
@@ -306,10 +360,22 @@ and decrypt_stream
                 f key hash data
         in let dict' =
           Pdf.recurse_dict
-            (decrypt crypt_type pdf no_encrypt_metadata encrypt
+            (decrypt ?defer crypt_type pdf no_encrypt_metadata encrypt
              obj gen key keylength r file_encryption_key)
             dict
         in
+          begin match deferred, defer with
+          | Some (size, work), Some defer ->
+              let contents = ref (dict', Pdf.Got (mkbytes 0)) in
+                defer
+                  {size; work;
+                   finish =
+                     (fun encrypted ->
+                        contents :=
+                          (Pdf.replace_dict_entry dict' "/Length" (Pdf.Integer (bytes_size encrypted)),
+                           Pdf.Got encrypted))};
+                Pdf.Stream contents
+          | _ ->
           let dict'' =
             match data' with Pdf.Got data' ->
               Pdf.replace_dict_entry
@@ -317,6 +383,7 @@ and decrypt_stream
             | _ -> dict'
           in
             Pdf.Stream {contents = (dict'', data')}
+          end
   | _ -> assert false
   end
 
@@ -333,7 +400,10 @@ let process_cryption
         end
     | _ -> -1
   in
-  let do_encryption key =
+  let warn objnum =
+    Pdfe.log (Printf.sprintf "Warning: unable to decrypt object %i\n" objnum)
+  in
+  let do_decryption key =
     Pdf.objiter_gen
       (fun objnum gennum obj ->
          if objnum <> encryption_object_number then
@@ -346,9 +416,82 @@ let process_cryption
                     decrypt crypt_type pdf no_encrypt_metadata encrypt objnum
                     gennum key keylength r file_encryption_key obj
                   with
-                    e -> Pdfe.log (Printf.sprintf "Warning: unable to decrypt object %i\n" objnum); obj))
+                    e -> warn objnum; obj))
            end)
-      pdf;
+      pdf
+  in
+  (* When encrypting, stream data is encrypted in batches, the work shared among
+  domains. Objects are processed in the same order as when decrypting, and put
+  into the document as they are, with their streams' data empty until their
+  batch is done. Then each object's outcome is dealt with, in order. An object
+  which could not be encrypted is replaced by null, with a warning: it must not
+  be written unencrypted into an encrypted file. This is so rare that we prefer
+  it to holding the whole document's data until all is known to be encrypted. *)
+  let do_encryption_in_parallel key =
+    let pending = ref [] and pending_bytes = ref 0 in
+    let null_out objnum =
+      Pdfe.log (Printf.sprintf "Warning: unable to encrypt object %i. Replacing it with null.\n" objnum);
+      ignore (Pdf.addobj_given_num pdf (objnum, Pdf.Null))
+    in
+    let flush () =
+      let objects = rev !pending in
+        pending := [];
+        pending_bytes := 0;
+        let jobs =
+          Array.of_list (flatten (map (function (_, Some js) -> js | (_, None) -> []) objects))
+        in
+        let total = Array.fold_left (fun t j -> t + j.size) 0 jobs in
+        let order = Array.init (Array.length jobs) (fun i -> i) in
+          (* Largest first, so a large stream late in the batch does not run
+          alone at the end. *)
+          Array.stable_sort (fun a b -> compare jobs.(b).size jobs.(a).size) order;
+          let results_in_order =
+            parallel_map
+              ~domains:(if total < 256 * 1024 then 1 else !max_domains)
+              (fun i -> jobs.(i).work ())
+              order
+          in
+          let results = Array.make (Array.length jobs) (Error Not_found) in
+            Array.iteri (fun k i -> results.(i) <- results_in_order.(k)) order;
+            let next = ref 0 in
+              iter
+                (fun (objnum, jobs) ->
+                   match jobs with
+                   | None -> null_out objnum
+                   | Some js ->
+                       let rs = map (fun _ -> let r = results.(!next) in incr next; r) js in
+                         if List.for_all (function Ok _ -> true | Error _ -> false) rs
+                           then iter2 (fun j -> function Ok b -> j.finish b | Error _ -> ()) js rs
+                           else null_out objnum)
+                objects
+    in
+      Pdf.objiter_gen
+        (fun objnum gennum obj ->
+           if objnum <> encryption_object_number then
+             begin
+               let jobs = ref [] in
+                 begin match
+                   decrypt
+                     ~defer:(fun j -> jobs := j :: !jobs)
+                     crypt_type pdf no_encrypt_metadata encrypt objnum
+                     gennum key keylength r file_encryption_key obj
+                 with
+                 | obj' ->
+                     ignore (Pdf.addobj_given_num pdf (objnum, obj'));
+                     pending := (objnum, Some (rev !jobs)) :: !pending;
+                     iter (fun j -> pending_bytes += j.size) !jobs
+                 | exception _ ->
+                     (* Not put in the document unencrypted, even for now. *)
+                     ignore (Pdf.addobj_given_num pdf (objnum, Pdf.Null));
+                     pending := (objnum, None) :: !pending
+                 end;
+                 if !pending_bytes >= 64 * 1024 * 1024 then flush ()
+             end)
+        pdf;
+      flush ()
+  in
+  let do_encryption key =
+    if encrypt then do_encryption_in_parallel key else do_decryption key;
     let trailerdict' = Pdf.remove_dict_entry pdf.Pdf.trailerdict "/Encrypt" in
       pdf.Pdf.trailerdict <- trailerdict';
       Some pdf

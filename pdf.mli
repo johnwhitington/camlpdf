@@ -119,6 +119,20 @@ val input_pdferror : Pdfio.input -> string -> string
 [Stream pdfobject]. *)
 val getstream : pdfobject -> unit
 
+(** Do what [getstream] does to each of these streams which is still to be read
+and decrypted, sharing the decryption among up to [!Pdfutil.max_domains]
+domains. Other objects are left alone, as are streams for which [getstream]
+would raise an exception, so that a later [getstream] raises it as usual. This
+function raises no exception itself, except [Out_of_memory], [Stack_overflow]
+or [Sys.Break]. All the given streams' data is loaded at once, so give a few at
+a time if they are large. *)
+val getstreams : pdfobject list -> unit
+
+(** As [getstreams], but leave the objects alone, instead returning for each one
+the stream [getstream] would make of it, or the object itself if [getstreams]
+would leave it alone. *)
+val getstream_copies : pdfobject array -> pdfobject array
+
 (** Return a float from a [Real], an [Int] or an [Indirect] *)
 val getnum : t -> pdfobject -> float
 
@@ -330,6 +344,11 @@ val crypt_of_toget : toget -> toget_crypt
 val input_of_toget : toget -> Pdfio.input
 val position_of_toget : toget -> int
 val toget : ?crypt:toget_crypt -> Pdfio.input -> int -> int -> toget
+
+(** Decrypt data read for a stream, if [toget_crypt] says it is still to be
+decrypted, as [getstream] does. Uses nothing but its arguments, so may be run on
+any domain. *)
+val process_deferred_cryption : toget_crypt -> Pdfio.bytes -> Pdfio.bytes
 
 (* For inter-module recursion within CamlPDF, hence undocumented. *)
 val string_of_pdf : (pdfobject -> string) ref

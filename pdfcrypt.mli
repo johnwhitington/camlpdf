@@ -36,7 +36,9 @@ original encrypted file and the same permissions and encryption parameters. *)
 val recrypt_pdf : ?renumber:bool -> Pdf.t -> string -> Pdf.t
 
 (** Encrypt a PDF document, using 40 bit encryption, with given user and
-owner passwords. *)
+owner passwords. With this, and the other [encrypt_pdf] functions below, any
+object which cannot be encrypted is replaced by null, with a warning, rather
+than left unencrypted. *)
 val encrypt_pdf_40bit : string -> string -> permission list -> Pdf.t -> Pdf.t
 
 (** Ditto for 128 bit encryption *)

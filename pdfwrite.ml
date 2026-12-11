@@ -716,6 +716,37 @@ let pdf_to_output_updating ?(recrypt = None) encrypt mk_id pdf o =
     o.output_string (string_of_int (xrefstart + original_length));
     o.output_string "\n%%EOF\n"
 
+(* Call [f] on each (object number, object) pair in order. Streams still to be
+decrypted are decrypted a batch at a time, sharing the work among domains, and
+[f] is given the decrypted copy, which is what writing would make of the stream
+anyway (see strings_of_pdf). Copies are not kept, so at most a batch is held at
+once. *)
+let iter_decrypting_in_parallel f objects =
+  let batch_bytes = 64 * 1024 * 1024 in
+  let to_decrypt = function
+    | Pdf.Stream {contents = (_, Pdf.ToGet t)} ->
+        begin match Pdf.crypt_of_toget t with
+        | Pdf.ToDecrypt _ -> Pdf.length_of_toget t
+        | Pdf.NoChange -> 0
+        end
+    | _ -> 0
+  in
+  let rec take acc size = function
+    | [] -> (rev acc, [])
+    | l when size >= batch_bytes -> (rev acc, l)
+    | ((_, p) as x)::more -> take (x::acc) (size + to_decrypt p) more
+  in
+  let rec loop = function
+    | [] -> ()
+    | objects ->
+        let batch, more = take [] 0 objects in
+        let batch = Array.of_list batch in
+        let copies = Pdf.getstream_copies (Array.map snd batch) in
+          Array.iteri (fun k (ob, _) -> f ob copies.(k)) batch;
+          loop more
+  in
+    loop objects
+
 (* Flatten a PDF document to an Pdfio.output. *)
 let pdf_to_output
   ?(update = false)
@@ -779,14 +810,16 @@ let pdf_to_output
                 else Pdf.changes pdf
             and currobjnum = ref 1
             in
-              objiter
+              iter_decrypting_in_parallel
                 (fun ob p ->
                    xrefs =| o.pos_out ();
                    strings_of_pdf_object
                      (flatten_W o) (ob, p)
                      (if preserve_objstm then ob else !currobjnum) changetable;
                    incr currobjnum)
-                pdf;
+                (let objs = ref [] in
+                   objiter (fun ob p -> objs := (ob, p) :: !objs) pdf;
+                   rev !objs);
               let xrefstart = o.pos_out () in
               if preserve_objstm || generate_objstm then
                 begin

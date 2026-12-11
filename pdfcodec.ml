@@ -1627,7 +1627,18 @@ let process_streams_in_parallel ?(parallel = true) ~prepare ~work ~finish stream
         | None -> collect acc size more
         | Some ((_, _, data, _) as job) -> collect (job::acc) (size + bytes_size data) more
   in
+  (* Streams still to be decrypted are decrypted in parallel first, about a
+  batch's worth at a time. [prepare] then finds them already got. *)
+  let rec to_decrypt acc size = function
+    | [] -> rev acc
+    | _ when size >= parallel_batch_bytes -> rev acc
+    | (Pdf.Stream {contents = (_, Pdf.ToGet t)} as s)::more
+      when (match Pdf.crypt_of_toget t with Pdf.ToDecrypt _ -> true | Pdf.NoChange -> false) ->
+        to_decrypt (s::acc) (size + Pdf.length_of_toget t) more
+    | _::more -> to_decrypt acc size more
+  in
   let rec loop streams =
+    if parallel then Pdf.getstreams (to_decrypt [] 0 streams);
     let batch, more, failure = collect [] 0 streams in
     let jobs = Array.of_list batch in
     let results = run_jobs ~parallel work jobs in

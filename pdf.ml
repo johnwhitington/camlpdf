@@ -278,6 +278,56 @@ let getstream = function
   | Stream {contents = (_, Got _)} -> ()
   | _ -> raise (PDFError "Pdf.getstream: not a stream")
 
+(* Decrypting many streams in parallel. Reading from the input must be done on
+the calling domain, but decryption touches nothing but its arguments, so may be
+shared among domains. *)
+let is_fatal = function Out_of_memory | Stack_overflow | Sys.Break -> true | _ -> false
+
+let getstream_copies streams =
+  let raw =
+    Array.map
+      (function
+       | Stream {contents = (d, ToGet {input = i; position = o; length = l; crypt = ToDecrypt _ as crypt})}
+         when l > 0 ->
+           begin match Pdfio.bytes_of_input i o l with
+           | data -> Some (d, crypt, data)
+           | exception e when not (is_fatal e) -> None
+           end
+       | _ -> None)
+      streams
+  in
+  let decrypted =
+    let total = Array.fold_left (fun t -> function Some (_, _, data) -> t + bytes_size data | None -> t) 0 raw in
+      parallel_map
+        ~domains:(if total < 256 * 1024 then 1 else !max_domains)
+        (function Some (_, crypt, data) -> Some (process_deferred_cryption crypt data) | None -> None)
+        raw
+  in
+    Array.mapi
+      (fun k original ->
+         match raw.(k), decrypted.(k) with
+         | Some (d, _, _), Ok (Some data) ->
+             (* As getstream: correct the length *)
+             let d' =
+               match d with
+                 Dictionary _ -> replace_dict_entry d "/Length" (Integer (bytes_size data))
+               | _ -> d
+             in
+               Stream (ref (d', Got data))
+         | _, Error e when is_fatal e -> raise e
+         | _ -> original)
+      streams
+
+let getstreams streams =
+  let streams = Array.of_list streams in
+  let copies = getstream_copies streams in
+    Array.iteri
+      (fun k copy ->
+         match streams.(k), copy with
+         | Stream r, Stream {contents = c} when copy != streams.(k) -> r := c
+         | _ -> ())
+      copies
+
 
 let recurse_array (f : pdfobject -> pdfobject) elts =
   Array (map f elts)
