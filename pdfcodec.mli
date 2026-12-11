@@ -41,6 +41,13 @@ exception DecodeNotSupported of string
     [predictor] and [predictor_columns] describe any predictor to be used. *)
 val encode_pdfstream : Pdf.t -> encoding -> ?only_if_smaller:bool -> ?predictor:predictor -> ?predictor_columns:int -> Pdf.pdfobject -> unit
 
+(** Encode many PDF streams, as [encode_pdfstream] does each one. A stream which
+appears more than once in the list is encoded only once. Flate encoding with no
+predictor is shared among up to [!Pdfutil.max_domains] domains; the results are
+the same whatever that number. If an exception is raised, the streams before the
+one which raised it have been encoded, and those after it have not. *)
+val encode_pdfstreams : Pdf.t -> encoding -> ?only_if_smaller:bool -> ?predictor:predictor -> ?predictor_columns:int -> Pdf.pdfobject list -> unit
+
 (** {2 Decoding} *)
 
 (** Given a document and stream, decode. The pdf document is updated
@@ -58,6 +65,16 @@ val decode_pdfstream_onestage : ?jbig2dec:string -> Pdf.t -> Pdf.pdfobject -> un
 raise [Couldn'tDecodeStream]. If [jbig2dec] is given, JBIG2 streams will be
 decompressed with it. Otherwise, they are left alone. *)
 val decode_pdfstream_until_unknown : ?jbig2dec:string -> Pdf.t -> Pdf.pdfobject -> unit
+
+(** For each of the streams whose first filter is FlateDecode, decode that first
+stage, as [decode_pdfstream_onestage] would, sharing the work among up to
+[!Pdfutil.max_domains] domains. A stream for which [decode_pdfstream_onestage]
+would raise an exception is left alone, as are other streams, so this never
+raises one itself, except [Out_of_memory], [Stack_overflow] or [Sys.Break]. Use
+it before decoding the same streams in sequence, to do the Flate stage of that
+work in parallel. The streams decoded end up the same as if it had not been
+used. *)
+val predecode_flate : Pdf.t -> Pdf.pdfobject list -> unit
 
 (** Given a [Pdfio.input] with pointer at the first byte and an inline image
 stream dictionary, decode the first decoder and its predictor. Return the data,

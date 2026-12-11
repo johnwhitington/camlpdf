@@ -340,7 +340,8 @@ let string_of_trailerdict changetable d =
 (* Functions for object streams. NB no attempt is made to catch objects which
 shouldn't be in a stream - this is the responsibility of the caller. *)
 let bake_object_streams compress pdf numbers =
-  iter
+  let objstms =
+  map
     (fun (tostream, objects) ->
        let data, first =
          let output, d = Pdfio.input_output_of_bytes 32000 in
@@ -372,9 +373,12 @@ let bake_object_streams compress pdf numbers =
               ("/First", Pdf.Integer first)]
          in
            let obj = Pdf.Stream {contents = (dict, Pdf.Got data)} in
-             if compress then Pdfcodec.encode_pdfstream ~only_if_smaller:true pdf Pdfcodec.Flate obj;
-             Pdf.addobj_given_num pdf (tostream, obj))
+             Pdf.addobj_given_num pdf (tostream, obj);
+             obj)
     numbers
+  in
+    (* The streams are compressed in place, after all have been added. *)
+    if compress then Pdfcodec.encode_pdfstreams ~only_if_smaller:true pdf Pdfcodec.Flate objstms
 
 (* Modify PDF to reinstate object streams from the saved hints. Then returns
 the xref stream. Hints are now invalid, of course. Numbering scheme:

@@ -1316,3 +1316,35 @@ let starts_with prefix s =
     else if String.get s i <> String.get prefix i then false
     else aux (i + 1)
   in len_s >= len_pre && aux 0
+
+(* Parallelism *)
+let max_domains = ref (max 1 (Domain.recommended_domain_count ()))
+
+(* Workers take the next unstarted element from a shared counter, so that a
+few large elements do not hold up the rest. Each element's result is written to
+its own slot, and Domain.join makes those writes visible to the caller. If a
+domain cannot be spawned, we carry on with those we have. The calling domain
+always works too, so that progress is made even if none can be spawned. *)
+let parallel_map ?domains f a =
+  let n = Array.length a in
+  let domains = match domains with Some d -> d | None -> !max_domains in
+  let results = Array.make n (Error Not_found) in
+  let next = Atomic.make 0 in
+  let rec work () =
+    let i = Atomic.fetch_and_add next 1 in
+      if i < n then
+        begin
+          results.(i) <- (try Ok (f a.(i)) with e -> Error e);
+          work ()
+        end
+  in
+    let rec spawn k =
+      if k <= 0 then [] else
+        match Domain.spawn work with
+        | d -> d :: spawn (k - 1)
+        | exception _ -> []
+    in
+      let spawned = spawn (min (domains - 1) (n - 1)) in
+        work ();
+        List.iter Domain.join spawned;
+        results

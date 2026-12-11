@@ -701,3 +701,18 @@ val roman_upper : int -> string
 
 (** Lowercase roman representation of a number *)
 val roman_lower : int -> string
+
+(** {2 Parallelism} *)
+
+(** The maximum number of domains, including the calling one, which functions
+that work in parallel may use. The default is
+[Domain.recommended_domain_count ()]. Set it to 1 to do all work on the calling
+domain. Results do not depend on this setting. *)
+val max_domains : int ref
+
+(** [parallel_map ~domains f a] applies [f] to each element of [a], using up to
+[domains] domains (default [!max_domains]), including the calling one. The
+result for each element is [Ok] of the result of [f], or [Error] of the
+exception it raised, in the same order as [a]. [f] must be safe to run on
+several domains at once. *)
+val parallel_map : ?domains:int -> ('a -> 'b) -> 'a array -> ('b, exn) result array

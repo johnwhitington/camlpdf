@@ -33,26 +33,47 @@
 #include <caml/fail.h>
 #include <caml/memory.h>
 
+/* A stream is the zlib stream followed by state of our own. The state is kept
+in the stream, not in globals, so that streams in use at the same time (for
+instance, on different domains) cannot affect one another. */
+typedef struct {
+  mz_stream zs;
+  /* Count of consecutive MZ_BUF_ERROR or MZ_DATA_ERROR results from inflate.
+     See camlpdf_camlzip_inflate. */
+  long buf_error_count;
+} camlpdf_zstream;
+
 #define ZStream_val(v) ((mz_stream *) (v))
+#define BufErrorCount(v) (((camlpdf_zstream *) (v))->buf_error_count)
+
+/* miniz checks that a back-reference does not reach before the start of the
+output only when not using its window, as we do. A malformed stream can
+therefore copy bytes from the window which this stream never wrote: whatever an
+earlier stream left there, or uninitialised memory in a new stream. So we zero
+the window whenever a stream is begun, making the output depend only on the
+input. */
+static void camlpdf_clear_inflate_window(value vzs)
+{
+  inflate_state * st = (inflate_state *) ZStream_val(vzs)->state;
+  if (st != NULL) memset(st->m_dict, 0, sizeof(st->m_dict));
+}
 
 // So that the code links ok when using js_of_ocaml
 char* camlpdf_caml_zlib_decompress(char *s) { return s; }
 char* camlpdf_caml_zlib_compress(char *s) { return s; }
 
-static const value * camlpdf_camlzip_error_exn = NULL;
-
 static void camlpdf_camlzip_error(char * fn, value vzs)
 {
   char * msg;
   value s1 = Val_unit, s2 = Val_unit, bucket = Val_unit;
+  /* Looked up each time rather than cached in a static, which several domains
+     could write to at once. This is only reached on error. */
+  const value * camlpdf_camlzip_error_exn = caml_named_value("Pdfflate.Error");
 
   msg = ZStream_val(vzs)->msg;
   if (msg == NULL) msg = "";
-  if (camlpdf_camlzip_error_exn == NULL) {
-    camlpdf_camlzip_error_exn = caml_named_value("Pdfflate.Error");
-    if (camlpdf_camlzip_error_exn == NULL)
-      caml_invalid_argument("Exception Pdfflate.Error not initialized");
-  }
+  if (camlpdf_camlzip_error_exn == NULL)
+    caml_invalid_argument("Exception Pdfflate.Error not initialized");
   Begin_roots3(s1, s2, bucket);
     s1 = caml_copy_string(fn);
     s2 = caml_copy_string(msg);
@@ -66,8 +87,9 @@ static void camlpdf_camlzip_error(char * fn, value vzs)
 
 static value camlpdf_camlzip_new_stream(void)
 {
-  value res = caml_alloc((sizeof(mz_stream) + sizeof(value) - 1) / sizeof(value),
+  value res = caml_alloc((sizeof(camlpdf_zstream) + sizeof(value) - 1) / sizeof(value),
                     Abstract_tag);
+  BufErrorCount(res) = 0;
   ZStream_val(res)->zalloc = NULL;
   ZStream_val(res)->zfree = NULL;
   ZStream_val(res)->opaque = NULL;
@@ -140,16 +162,15 @@ value camlpdf_camlzip_deflateReset(value vzs)
 
 /* CamlZIP now treats Z_BUF_ERROR and Z_DATA_ERROR as non-fatal. However, this
  * can lead to lack of progress on some malformed streams (at least with
- * miniz.c -- maybe not zlib. So we have this hack. */
-int camlpdf_buf_error_count;
-
+ * miniz.c -- maybe not zlib. So we have this hack: two such results in a row
+ * are taken to mean the stream has finished. The count is per stream. */
 value camlpdf_camlzip_inflateInit(value expect_header)
 {
-  camlpdf_buf_error_count = 0;
   value vzs = camlpdf_camlzip_new_stream();
   if (mz_inflateInit2(ZStream_val(vzs),
                    Bool_val(expect_header) ? 15 : -15) != MZ_OK)
     camlpdf_camlzip_error("Zlib.inflateInit", vzs);
+  camlpdf_clear_inflate_window(vzs);
   return vzs;
 }
 
@@ -169,7 +190,7 @@ value camlpdf_camlzip_inflate(value vzs, value srcbuf, value srcpos, value srcle
   zs->avail_out = Long_val(dstlen);
   retcode = mz_inflate(zs, camlpdf_camlzip_flush_table[Int_val(vflush)]);
   /*printf("retcode = %i\n", retcode);*/
-  if (retcode == MZ_BUF_ERROR || retcode == MZ_DATA_ERROR) camlpdf_buf_error_count += 1; else camlpdf_buf_error_count = 0;
+  if (retcode == MZ_BUF_ERROR || retcode == MZ_DATA_ERROR) BufErrorCount(vzs) += 1; else BufErrorCount(vzs) = 0;
   if ((retcode < 0 && retcode != MZ_BUF_ERROR && retcode != MZ_DATA_ERROR) ||
       retcode == MZ_NEED_DICT)
     camlpdf_camlzip_error("Zlib.inflate", vzs);
@@ -178,7 +199,7 @@ value camlpdf_camlzip_inflate(value vzs, value srcbuf, value srcpos, value srcle
   zs->next_in = NULL;           /* not required, but cleaner */
   zs->next_out = NULL;          /* (avoid dangling pointers into Caml heap) */
   res = caml_alloc_small(3, 0);
-  Field(res, 0) = Val_bool(retcode == MZ_STREAM_END || camlpdf_buf_error_count > 1);
+  Field(res, 0) = Val_bool(retcode == MZ_STREAM_END || BufErrorCount(vzs) > 1);
   Field(res, 1) = Val_int(used_in);
   Field(res, 2) = Val_int(used_out);
   return res;
@@ -201,6 +222,8 @@ value camlpdf_camlzip_inflateReset(value vzs)
 {
   if (mz_inflateReset(ZStream_val(vzs)) != MZ_OK)
     camlpdf_camlzip_error("Zlib.inflateReset", vzs);
+  BufErrorCount(vzs) = 0;
+  camlpdf_clear_inflate_window(vzs);
   return Val_unit;
 }
 

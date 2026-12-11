@@ -248,15 +248,46 @@ external camlpdf_caml_zlib_decompress : string -> string = "camlpdf_caml_zlib_de
 let is_js =
   match Sys.backend_type with Sys.Other "js_of_ocaml" -> true | _ -> false
 
-let encode_flate_shared_stream = Pdfflate.deflate_stream ()   
+(* Each domain has its own zlib streams, made on first use and freed when the
+domain finishes. A stream is reset after each use, including a failed one, so
+that one stream's result never depends on what the stream was used for before.
+*)
+let domain_local_zstream make finish =
+  Domain.DLS.new_key
+    (fun () ->
+       let s = make () in
+         Domain.at_exit (fun () -> finish s);
+         s)
+
+(* A deflate stream's compression level is fixed when it is made, and resetting
+it keeps that level. So we remember the level, and make a new stream if
+flate_level has changed since. *)
+type deflate_stream =
+  {mutable level : int;
+   mutable zs : Pdfflate.stream}
+
+let encode_flate_shared_stream =
+  domain_local_zstream
+    (fun () -> let level = !flate_level in {level; zs = Pdfflate.deflate_stream ~level ()})
+    (fun d -> Pdfflate.deflate_end d.zs)
 
 let encode_flate stream =
   if is_js then
     bytes_of_string (camlpdf_caml_zlib_compress (string_of_bytes stream))
   else
-    let r = flate_process (Pdfflate.compress ~stream:encode_flate_shared_stream ~level:!flate_level) stream in
-      Pdfflate.deflate_reset encode_flate_shared_stream;
-      r
+    let d = Domain.DLS.get encode_flate_shared_stream in
+    let level = !flate_level in
+      if d.level <> level then
+        begin
+          (* Make the new stream first, so that if this fails, d is unchanged. *)
+          let zs = Pdfflate.deflate_stream ~level () in
+            Pdfflate.deflate_end d.zs;
+            d.zs <- zs;
+            d.level <- level
+        end;
+      match flate_process (Pdfflate.compress ~stream:d.zs) stream with
+      | r -> Pdfflate.deflate_reset d.zs; r
+      | exception e -> Pdfflate.deflate_reset d.zs; raise e
 
 (*let debug_stream_serial = ref 0*)
 
@@ -275,22 +306,23 @@ let debug_stream s =
       done;
       close_out fh*)
 
-let decode_flate_shared_stream = Pdfflate.inflate_stream ()   
+let decode_flate_shared_stream =
+  domain_local_zstream (fun () -> Pdfflate.inflate_stream ()) Pdfflate.inflate_end
+
+(* Decode, raising Pdfflate.Error on failure. Logs nothing, so may be run on any
+domain. *)
+let decode_flate_nolog stream =
+  if bytes_size stream = 0 then mkbytes 0 else (* Accept the empty stream. *)
+    if is_js then
+      bytes_of_string (camlpdf_caml_zlib_decompress (string_of_bytes stream))
+    else
+      let zs = Domain.DLS.get decode_flate_shared_stream in
+        match flate_process (Pdfflate.uncompress ~stream:zs) stream with
+        | r -> Pdfflate.inflate_reset zs; r
+        | exception e -> Pdfflate.inflate_reset zs; raise e
 
 let decode_flate stream =
-  if bytes_size stream = 0 then mkbytes 0 else (* Accept the empty stream. *)
-    try
-      if is_js then
-        bytes_of_string (camlpdf_caml_zlib_decompress (string_of_bytes stream))
-      else
-        begin
-          let r =
-            flate_process (Pdfflate.uncompress ~stream:decode_flate_shared_stream) stream
-          in
-            Pdfflate.inflate_reset decode_flate_shared_stream;
-            r
-        end
-    with
+    try decode_flate_nolog stream with
       Pdfflate.Error (a, b) ->
         if !debug then debug_stream stream;
         raise (Couldn'tDecodeStream ("Flate" ^ " " ^ a ^ " " ^ b ^ " length " ^ string_of_int (bytes_size stream)))
@@ -1244,6 +1276,48 @@ let decoder ?jbig2dec pdf dict source name =
       | name ->
           raise (DecodeNotSupported (Printf.sprintf "Unknown: %s" name))
 
+(* The predictor, if any, for the first decoding stage of a stream dictionary,
+as (predictor, colors, bits per component, columns). *)
+let predictor_params pdf dict =
+  let decodeparms =
+    match Pdf.lookup_direct_orelse pdf "/DecodeParms" "/DP" dict with
+    | Some (Pdf.Dictionary d)
+    | Some (Pdf.Array (Pdf.Dictionary d::_)) -> Pdf.Dictionary d
+    | _ -> Pdf.Dictionary []
+  in
+    match Pdf.lookup_direct pdf "/Predictor" decodeparms with
+    | None | Some (Pdf.Integer 1) -> None
+    | Some (Pdf.Integer pred) ->
+        let colors =
+          match Pdf.lookup_direct pdf "/Colors" decodeparms with
+          | Some (Pdf.Integer n) -> n
+          | None -> 1
+          | _ -> raise (Pdf.PDFError "malformed /Colors")
+        in let bits_per_component =
+          match Pdf.lookup_direct pdf "/BitsPerComponent" decodeparms with
+          | Some (Pdf.Integer n) -> n
+          | None -> 8
+          | _ -> raise (Pdf.PDFError "malformed /BitsPerComponent")
+        in let columns =
+          match Pdf.lookup_direct pdf "/Columns" decodeparms with
+          | Some (Pdf.Integer n) -> n
+          | None -> 1
+          | _ -> raise (Pdf.PDFError "malformed /Columns")
+        in
+          Some (pred, colors, bits_per_component, columns)
+    | _ -> raise (Pdf.PDFError "Malformed /Predictor")
+
+(* Undo a predictor, given the result of predictor_params. Uses no PDF, so
+may be run on any domain. *)
+let apply_predictor params decoded =
+  match params with
+  | None -> decoded
+  | Some (pred, colors, bits_per_component, columns) ->
+      try
+        decode_predictor pred colors bits_per_component columns decoded
+      with
+        _ -> raise (Couldn'tDecodeStream "Predictor")
+
 (* Decode at most one stage. *)
 let decode_one ?jbig2dec pdf dict source =
   match Pdf.lookup_direct_orelse pdf "/Filter" "/F" dict with
@@ -1254,39 +1328,7 @@ let decode_one ?jbig2dec pdf dict source =
       end
   | Some (Pdf.Name n) | Some (Pdf.Array (Pdf.Name n::_)) ->
       let decoded = decoder ?jbig2dec pdf dict source n in
-        let decodeparms =
-          match Pdf.lookup_direct_orelse pdf "/DecodeParms" "/DP" dict with
-          | Some (Pdf.Dictionary d)
-          | Some (Pdf.Array (Pdf.Dictionary d::_)) -> Pdf.Dictionary d
-          | _ -> Pdf.Dictionary []
-        in
-          begin match Pdf.lookup_direct pdf "/Predictor" decodeparms with
-          | None | Some (Pdf.Integer 1) -> decoded
-          | Some (Pdf.Integer pred) ->
-              let colors =
-                match Pdf.lookup_direct pdf "/Colors" decodeparms with
-                | Some (Pdf.Integer n) -> n
-                | None -> 1
-                | _ -> raise (Pdf.PDFError "malformed /Colors")
-              in let bits_per_component =
-                match Pdf.lookup_direct pdf "/BitsPerComponent" decodeparms with
-                | Some (Pdf.Integer n) -> n
-                | None -> 8
-                | _ -> raise (Pdf.PDFError "malformed /BitsPerComponent")
-              in let columns =
-                match Pdf.lookup_direct pdf "/Columns" decodeparms with
-                | Some (Pdf.Integer n) -> n
-                | None -> 1
-                | _ -> raise (Pdf.PDFError "malformed /Columns")
-              in
-                begin try
-                  decode_predictor
-                    pred colors bits_per_component columns decoded
-                with
-                  _ -> raise (Couldn'tDecodeStream "Predictor")
-                end
-          | _ -> raise (Pdf.PDFError "Malformed /Predictor")
-          end
+        apply_predictor (predictor_params pdf dict) decoded
   | _ ->
     raise (Pdf.PDFError "PDF.decode: Bad filter specification")
 
@@ -1525,3 +1567,147 @@ let encode_pdfstream pdf encoding ?(only_if_smaller=false) ?predictor ?(predicto
           let d'' = add_encoding ?parms (bytes_size data) pdf encoding d in
             if not only_if_smaller || bytes_size data + 20 < bytes_size s then stream := d'', Pdf.Got data
   | _ -> raise (Pdf.PDFError "Pdf.encode_pdfstream: malformed Stream")
+
+(* Working on many streams in parallel.
+
+Work is done in batches. For each batch, in list order on the calling domain,
+[prepare] loads a stream and reads whatever it needs from the PDF, returning a
+job or [None] to leave the stream alone. Then [work] runs on the jobs' data,
+shared among domains: it must touch nothing but its arguments. Then, in list
+order on the calling domain, [finish] puts each result into its stream.
+
+If [prepare] raises an exception, the streams before it are finished and then it
+is raised. If [finish] raises an exception, it is raised at once. These are the
+points at which a sequential loop would raise them.
+
+A stream which appears more than once in the list is processed only once. Within
+a batch, a later appearance is noticed because the stream's contents are no
+longer those [prepare] saw. Across batches, streams already finished are kept in
+a table compared by physical equality. Its keys are not altered once added, so
+their hashes do not change. *)
+module PhysRefTbl =
+  Hashtbl.Make
+    (struct
+       type t = (Pdf.pdfobject * Pdf.stream) ref
+       let equal = ( == )
+       let hash = Hashtbl.hash
+     end)
+
+(* Most stream data to load at once, and least worth sharing among domains. *)
+let parallel_batch_bytes = 64 * 1024 * 1024
+let parallel_min_bytes = 256 * 1024
+
+(* Run [work] on each job, largest first, so a large stream late in the batch
+does not run alone at the end. Results are returned in the original order. *)
+let run_jobs ~parallel work jobs =
+  let size (_, _, data, _) = bytes_size data in
+  let total = Array.fold_left (fun t j -> t + size j) 0 jobs in
+  let domains = if not parallel || total < parallel_min_bytes then 1 else !max_domains in
+  let order = Array.init (Array.length jobs) (fun i -> i) in
+    Array.stable_sort (fun a b -> compare (size jobs.(b)) (size jobs.(a))) order;
+    let results_in_order =
+      parallel_map ~domains (fun i -> let (_, _, data, p) = jobs.(i) in work p data) order
+    in
+      let results = Array.make (Array.length jobs) (Error Not_found) in
+        Array.iteri (fun k i -> results.(i) <- results_in_order.(k)) order;
+        results
+
+let process_streams_in_parallel ?(parallel = true) ~prepare ~work ~finish streams =
+  let finished = PhysRefTbl.create 256 in
+  let rec collect acc size = function
+    | [] -> (rev acc, [], None)
+    | l when size >= parallel_batch_bytes -> (rev acc, l, None)
+    | stream::more ->
+        match
+          match stream with
+          | Pdf.Stream r when PhysRefTbl.mem finished r -> None
+          | _ -> prepare stream
+        with
+        | exception e -> (rev acc, [], Some e)
+        | None -> collect acc size more
+        | Some ((_, _, data, _) as job) -> collect (job::acc) (size + bytes_size data) more
+  in
+  let rec loop streams =
+    let batch, more, failure = collect [] 0 streams in
+    let jobs = Array.of_list batch in
+    let results = run_jobs ~parallel work jobs in
+      Array.iteri
+        (fun i (r, contents, data, p) ->
+           if !r == contents then
+             begin
+               finish r contents data p results.(i);
+               PhysRefTbl.replace finished r ()
+             end)
+        jobs;
+      match failure, more with
+      | Some e, _ -> raise e
+      | None, [] -> ()
+      | None, _ -> loop more
+  in
+    loop streams
+
+let encode_pdfstreams pdf encoding ?(only_if_smaller = false) ?predictor ?(predictor_columns = 1) streams =
+  match encoding, predictor with
+  | Flate, None ->
+      let prepare stream =
+        Pdf.getstream stream;
+        match stream with
+        | Pdf.Stream ({contents = (_, Pdf.Got data) as contents} as r) -> Some (r, contents, data, ())
+        | _ -> raise (Pdf.PDFError "Pdf.encode_pdfstream: malformed Stream")
+      and work () data =
+        encode_flate data
+      and finish r (d, _) data () = function
+        | Error e -> raise e
+        | Ok encoded ->
+            let d'' = add_encoding (bytes_size encoded) pdf Flate d in
+              if not only_if_smaller || bytes_size encoded + 20 < bytes_size data then
+                r := d'', Pdf.Got encoded
+      in
+        process_streams_in_parallel ~prepare ~work ~finish streams
+  | _ ->
+      (* Encode in sequence, at finishing time, still processing each distinct
+      stream only once. *)
+      process_streams_in_parallel
+        ~parallel:false
+        ~prepare:
+          (fun stream ->
+             Pdf.getstream stream;
+             match stream with
+             | Pdf.Stream ({contents = (_, Pdf.Got data) as contents} as r) -> Some (r, contents, data, stream)
+             | _ -> raise (Pdf.PDFError "Pdf.encode_pdfstream: malformed Stream"))
+        ~work:(fun _ _ -> ())
+        ~finish:(fun _ _ _ stream _ -> encode_pdfstream pdf encoding ~only_if_smaller ?predictor ~predictor_columns stream)
+        streams
+
+let is_fatal = function Out_of_memory | Stack_overflow | Sys.Break -> true | _ -> false
+
+let predecode_flate pdf streams =
+  let prepare stream =
+    try
+      Pdf.getstream stream;
+      match stream with
+      | Pdf.Stream ({contents = (Pdf.Dictionary d as dict, Pdf.Got data) as contents} as r) ->
+          (* The checks made by decode_pdfstream and decode_pdfstream_onestage. *)
+          begin match Pdf.direct pdf (Pdf.lookup_fail "no /Length" pdf "/Length" dict) with
+          | Pdf.Integer _ ->
+              begin match Pdf.lookup_direct_orelse pdf "/Filter" "/F" dict with
+              | Some (Pdf.Name ("/FlateDecode" | "/Fl"))
+              | Some (Pdf.Array (Pdf.Name ("/FlateDecode" | "/Fl")::_)) ->
+                  let params = predictor_params pdf dict in
+                  let d' = remove_decoder (prepare_decoder pdf d) in
+                    Some (r, contents, data, (params, d'))
+              | _ -> None
+              end
+          | _ -> None
+          end
+      | _ -> None
+    with
+      e when not (is_fatal e) -> None
+  and work (params, _) data =
+    apply_predictor params (decode_flate_nolog data)
+  and finish r _ _ (_, d') = function
+    | Ok decoded ->
+        r := (Pdf.Dictionary (replace "/Length" (Pdf.Integer (bytes_size decoded)) d'), Pdf.Got decoded)
+    | Error _ -> ()
+  in
+    if !max_domains > 1 then process_streams_in_parallel ~prepare ~work ~finish streams
