@@ -762,6 +762,11 @@ let change_pages ?matrices ?changes change_references basepdf pages' =
     Pdf.objiter (fun k v -> ignore (Pdf.addobj_given_num pdf (k, v))) basepdf;
     pdf.Pdf.objects.Pdf.object_stream_ids <- Hashtbl.copy basepdf.Pdf.objects.Pdf.object_stream_ids; (* Preserve objstms 11/12/2021 *)
     pdf.Pdf.objects.log <- basepdf.Pdf.objects.log;
+    (* Keep the original maxobjnum, which may be above any object copied (for
+    example, object streams are not kept once read), so that new objects do not
+    reuse a number still in use in the file - an incremental update must not. *)
+    pdf.Pdf.objects.Pdf.maxobjnum <-
+      max pdf.Pdf.objects.Pdf.maxobjnum basepdf.Pdf.objects.Pdf.maxobjnum;
     let old_page_numbers = Pdf.page_reference_numbers basepdf in
     let pdf, pagetree_num = add_pagetree pages' pdf in
       let pdf =

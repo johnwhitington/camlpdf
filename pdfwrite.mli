@@ -51,6 +51,10 @@ val pdf_to_channel :
   ?recrypt:string option -> 
   encryption option -> bool -> Pdf.t -> out_channel -> unit
 
+(** Used internally: set by [Pdfread]. Given a filename and the byte offset of a
+cross-reference section, returns the /Size of its trailer. *)
+val trailer_size_at : (string -> int -> int option) ref
+
 (** As [pdf_to_channel] but to a named file. *)
 val pdf_to_file_options :
   ?update:bool ->

@@ -5,7 +5,16 @@ exception Revisions of int
 exception BadRevision
 
 (** Read a PDF from a [Pdfio.input], with an optional user password which, if
-absent, is assumed to be the empty string, and optional owner password. *)
+absent, is assumed to be the empty string, and optional owner password.
+
+[?revision] chooses which revision of an incrementally updated file to read.
+Revisions are counted back from the latest: 1 is the latest (the default), 2
+the one before it, and so on, up to the number given by [revisions], which is
+the original document. A revision which is not in the file raises
+[Pdf.PDFError]. So does an earlier revision than the latest which is
+malformed, since only the latest revision of a malformed file can be
+reconstructed. A document read with a revision other than 1 cannot be written
+as an incremental update. The same applies to the other reading functions. *)
 val pdf_of_input : ?revision:int -> string option -> string option -> Pdfio.input -> Pdf.t
 
 (** Same as [pdf_of_input], but delay loading of streams and parsing of objects
@@ -38,7 +47,8 @@ val debug_always_treat_malformed : bool ref
 
 (** Read the number of revisions of the document, by performing a dummy read. For
 example, if this function returns 3, then appropriate values to pass to
-[?revision] in a subsequent call to pdf_of_input are 1, 2, and 3. *)
+[?revision] in a subsequent call to pdf_of_input are 1 (the latest), 2, and 3
+(the original document). *)
 val revisions : Pdfio.input -> int
 
 (** Return encryption method in use *)

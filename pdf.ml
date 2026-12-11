@@ -387,7 +387,11 @@ and parse_delayed_object_stream themap objnum streamobjnum pdf objstreamparser =
            pdf.objects.pdfobjects <-
              pdfobjmap_add objnum newobject pdf.objects.pdfobjects)
         objectsfromstream;
-      removeobj pdf streamobjnum;
+      (* Not removeobj: this is housekeeping, not a change to the document, so
+      it must not be logged. An incremental update which freed the object
+      stream's number would lose any unchanged objects still in it. *)
+      pdf.objects.pdfobjects <-
+        pdfobjmap_remove streamobjnum pdf.objects.pdfobjects;
       (* In the event that the object number we're looking for wasn't actually
       in the object stream due to a malformed file, we would enter an infinite
       loop parse_delayed_object_stream -> lookup_obj ->
@@ -738,14 +742,53 @@ let objselect p doc =
     objiter (fun n obj -> if p obj then ns =| n) doc;
     !ns
 
+(* Whether two objects are the same, for the purposes of the change log. Stream
+data is compared by physical equality only: it may hold closures, which may not
+be compared structurally, and data which has not been replaced has not changed. *)
+let rec same_for_log a b =
+  a == b ||
+  match a, b with
+  | Array l1, Array l2 ->
+      List.length l1 = List.length l2 && List.for_all2 same_for_log l1 l2
+  | Dictionary d1, Dictionary d2 ->
+      List.length d1 = List.length d2 &&
+      List.for_all2 (fun (k1, v1) (k2, v2) -> k1 = k2 && same_for_log v1 v2) d1 d2
+  | Stream r1, Stream r2 ->
+      r1 == r2 ||
+        let (d1, s1), (d2, s2) = !r1, !r2 in
+          same_for_log d1 d2 &&
+          begin match s1, s2 with
+          | Got b1, Got b2 -> b1 == b2
+          | ToGet t1, ToGet t2 -> t1 == t2
+          | _ -> false
+          end
+  | Null, Null -> true
+  | Boolean x, Boolean y -> x = y
+  | Integer x, Integer y -> x = y
+  | Real x, Real y -> x = y
+  | String x, String y -> x = y
+  | Name x, Name y -> x = y
+  | Indirect x, Indirect y -> x = y
+  | _ -> false
+
+(* Map [f] over every object in place. An object which [f] changes is logged as
+altered, so that an incremental update includes it. *)
 let objselfmap f doc =
   resolve_all_delayed_object_streams doc;
+  let changed k obj obj' =
+    if not (same_for_log obj obj') then
+      doc.objects.log <- (k, Altered)::doc.objects.log
+  in
   let rec f' k v =
     match v with
     | {contents = Parsed obj} as r, _ ->
-        r := Parsed (f obj)
+        let obj' = f obj in
+          changed k obj obj';
+          r := Parsed obj'
     | {contents = ParsedAlreadyDecrypted obj} as r, _ ->
-        r := ParsedAlreadyDecrypted (f obj)
+        let obj' = f obj in
+          changed k obj obj';
+          r := ParsedAlreadyDecrypted obj'
     | {contents = ToParse}, _ ->
         ignore (parse_lazy doc k); f' k v
     | {contents = ToParseFromObjectStream (themap, s, _, func)}, _ ->

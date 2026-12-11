@@ -1100,16 +1100,24 @@ let rec read_xref_line i =
    objects deleted. If we find an object in an earlier revision which has been
    deleted by a later one, we don't read it. If we are reading an earlier
    revision we go straight through the /Prevs without reading xrefs, so we
-   don't note deleted entries here, so that's ok. *)
+   don't note deleted entries here, so that's ok.
+
+   The readers below return the free entries of a section rather than noting
+   them here, and they are noted only once the whole section has been read.
+   This matters for hybrid files: the table of a hybrid section lists objects
+   in object streams as free, while its /XRefStm lists them as in use, and the
+   one must not hide the other. *)
 let deleted_objects = null_hash ()
 
 (* Read the cross-reference table in [i] at the current position. Leaves [i] at
-the first character of the trailer dictionary. *)
-let read_xref skip i =
+the first character of the trailer dictionary. Returns the entries in use, and
+the object numbers of the free entries. *)
+let read_xref i =
   let fail () =
     raise (Pdf.PDFError (Pdf.input_pdferror i "Could not read x-ref table"))
   in
     let xrefs = ref [] in
+    let frees = ref [] in
     let entries = ref 0 in
       begin try
         let finished = ref false in
@@ -1125,8 +1133,7 @@ let read_xref skip i =
             | Finished -> set finished
             | Section (s, _) -> objnumber := s
             | Free _ ->
-                (* If we are not skipping this revision, note the deletion. *)
-                if not skip then Hashtbl.replace deleted_objects !objnumber ();
+                frees =| !objnumber;
                 entries += 1;
                 incr objnumber
             | _ -> () (* Xref stream types won't have been generated. *)
@@ -1135,7 +1142,7 @@ let read_xref skip i =
           End_of_file | Sys_error _
           | Failure _ (*"int_of_string"*) -> fail ()
       end;
-      !xrefs
+      !xrefs, !frees
 
 (* PDF 1.5 cross-reference stream support. [i] is the input. The tuple describes
 the lengths in bytes of each of the three fields. *)
@@ -1165,7 +1172,8 @@ let read_xref_line_stream i w1 w2 w3 =
     _ -> raise (Pdf.PDFError (Pdf.input_pdferror i "read_xref_line_stream"))
 
 (* The function to read a whole cross-reference stream, and return an [xref
-list]. Leaves [i] at the first character of the stream dictionary, which
+list], the object number of the stream, and the object numbers of the free
+entries. Leaves [i] at the first character of the stream dictionary, which
 containes the trailer dictionary entries. *)
 let read_xref_stream i =
   let original_pos = i.pos_in ()
@@ -1276,6 +1284,7 @@ let read_xref_stream i =
                   [0, size]
           in
             let xrefs' = ref [] in
+            let frees = ref [] in
           if !read_debug then
             Pdfe.log (Printf.sprintf
               "****** Begin iteration: %i\n" (length starts_and_lens));
@@ -1292,12 +1301,16 @@ let read_xref_stream i =
                   let objnumber = ref start in
                     iter
                       (fun x ->
+                       let live = not (Hashtbl.mem deleted_objects !objnumber) in
                        match x with
                        | Valid (offset, gen) ->
-                           xrefs' =| (!objnumber, XRefPlain (offset, gen));
+                           if live then xrefs' =| (!objnumber, XRefPlain (offset, gen));
                            incr objnumber
                        | InObjectStream (stream, index) ->
-                           xrefs' =| (!objnumber, XRefStream (stream, index));
+                           if live then xrefs' =| (!objnumber, XRefStream (stream, index));
+                           incr objnumber
+                       | StreamFree _ ->
+                           frees =| !objnumber;
                            incr objnumber
                        | _ -> incr objnumber)
                       these_xrefs)
@@ -1306,7 +1319,7 @@ let read_xref_stream i =
               if !read_debug then
                 (Pdfe.log (Printf.sprintf "***READ_XREF_STREAM final result was %i xrefs\n"
                 (length !xrefs')));
-              rev !xrefs', xrefstream_objectnumber
+              rev !xrefs', xrefstream_objectnumber, !frees
 
 (* A suitable function for the Pdf module to use to lex and parse an object.
 Assumes [i] has been set to the correct position. [n] is the object number. *)
@@ -1331,13 +1344,16 @@ exception BadRevision
 
 let sanitize_trailerdict l trailerdict =
   add "/Size" (Pdf.Integer l)
+    (* /Length comes from a cross-reference stream dictionary. Filtered rather
+    than removed with [remove], which would change the order of the keys. *)
+    (List.filter (fun (k, _) -> k <> "/Length")
     (remove "/W"
       (remove "/Type"
         (remove "/Index"
           (remove "/Prev"
             (remove "/XRefStm"
               (remove "/Filter"
-                (remove "/DecodeParms" trailerdict)))))))
+                (remove "/DecodeParms" trailerdict))))))))
 
 (* FIXME: Further ideas for monster_squeezed.pdf - too many intermediate data
    structures here - should we split the xref table into two instead of
@@ -1345,9 +1361,13 @@ let sanitize_trailerdict l trailerdict =
    generally too many lists. *)
 
 (* Read a PDF from a channel. If [opt], streams are read immediately into
-memory. Revision: 1 = first revision, 2 = second revision etc. max_int = latest
-revision (default). If revision = -1, the file is not read, but instead the
-exception Revisions x is raised, giving the number of revisions. *)
+memory. Revisions are counted back from the end of the file: 1 = the latest
+revision (the default), 2 = the one before it, and so on, up to the number of
+revisions, which is the original document. Cross-reference sections are found
+in that order, by following /Prev from the end of the file. The two sections
+of an originally linearized file count as one revision. If revision = -1, the
+file is not read, but instead the exception Revisions x is raised, giving the
+number of revisions. *)
 let read_pdf ?revision user_pw owner_pw opt i =
   Hashtbl.clear deleted_objects;
   if !read_debug then
@@ -1418,10 +1438,19 @@ let read_pdf ?revision user_pw owner_pw opt i =
           if !first then (first_xref := !xref; clear first)
       end;
       if !read_debug then (Pdfe.log (Printf.sprintf "Reading Cross-reference table\n"));
+      (* The positions of the sections read so far, so that a /Prev chain which
+      loops back on itself is detected rather than followed forever. *)
+      let visited = null_hash () in
       while not !got_all_xref_sections do
         if !read_debug then Pdfe.log (Printf.sprintf "Reading xref section at %i\n" !xref);
+        if Hashtbl.mem visited !xref then
+          raise (Pdf.PDFError (Pdf.input_pdferror i "Cyclic /Prev in cross-reference sections"));
+        Hashtbl.add visited !xref ();
         i.seek_in !xref;
         incr current_revision;
+        (* Free entries in this section, to be noted as deleted once the whole
+        section, including any /XRefStm, has been read. *)
+        let section_frees = ref [] in
         (* Distinguish between xref table and xref stream. *)
         dropwhite i;
         (* Read cross-reference table *)
@@ -1431,12 +1460,16 @@ let read_pdf ?revision user_pw owner_pw opt i =
             !current_revision skip);
           if peek_char i = Some 'x'
             then
-              iter (if skip then (function _ -> ()) else addref) (read_xref skip i)
+              begin
+                let refs, frees = read_xref i in
+                  if not skip then (iter addref refs; section_frees := frees)
+              end
             else
               if not skip then
-                let refs, objnumbertodelete = read_xref_stream i in
+                let refs, objnumbertodelete, frees = read_xref_stream i in
                   (postdeletes := objnumbertodelete::!postdeletes;
-                   iter addref refs)
+                   iter addref refs;
+                   section_frees := frees)
         in
         let skipped =
           begin match revision with
@@ -1491,9 +1524,10 @@ let read_pdf ?revision user_pw owner_pw opt i =
                 let read_table () =
                   if !read_debug then
                     Pdfe.log (Printf.sprintf "Reading table for revision stm %i\n" !current_revision);
-                  let refs, objnumbertodelete = read_xref_stream i in
+                  let refs, objnumbertodelete, frees = read_xref_stream i in
                     postdeletes := objnumbertodelete::!postdeletes;
-                    iter addref refs
+                    iter addref refs;
+                    section_frees := frees @ !section_frees
                 in
                   begin match revision with
                     None -> read_table ()
@@ -1504,6 +1538,8 @@ let read_pdf ?revision user_pw owner_pw opt i =
                   end;
             | _ -> ()
             end;
+            (* Hide these objects in older sections. *)
+            iter (fun n -> Hashtbl.replace deleted_objects n ()) !section_frees;
             (* Is there another to do? *)
             match lookup "/Prev" trailerdict_current with
             | None -> set got_all_xref_sections
@@ -1722,6 +1758,11 @@ let read_pdf ?revision user_pw owner_pw opt i =
               !postdeletes;
             (* Add stream_object_ids *)
             pdf.Pdf.objects.Pdf.object_stream_ids <- object_stream_ids;
+            (* The removals above are housekeeping, not changes to the document,
+            so must not appear in the log used for incremental updates: an
+            update which freed an object stream's number would lose any
+            unchanged objects still in it. *)
+            pdf.Pdf.objects.Pdf.log <- [];
             (*if !read_debug then
               begin
                 Pdfe.log (Printf.sprintf "Object stream IDs:\n");
@@ -1927,11 +1968,57 @@ let report_read_error i e e' =
 
 let endpage = ref (fun _ -> 0)
 
+(* The /Size of the trailer dictionary, or cross-reference stream dictionary, of
+the cross-reference section at byte offset [pos] in file [filename]. Used when
+writing an incremental update. *)
+let trailer_size_at filename pos =
+  let ch = open_in_bin filename in
+    Fun.protect ~finally:(fun () -> close_in_noerr ch)
+      (fun () ->
+         try
+           let i = input_of_channel ch in
+             i.seek_in pos;
+             dropwhite i;
+             (* Leaves [i] at the trailer dictionary *)
+             if peek_char i = Some 'x' then ignore (read_xref i);
+             let xrefs = xrefs_table_create () in
+             let lexemes =
+               lex_object_at true i false parse (lex_object i xrefs parse false)
+             in
+               match parse lexemes with
+               | (_, Pdf.Dictionary d)
+               | (_, Pdf.Stream {contents = Pdf.Dictionary d, _}) ->
+                   begin match lookup "/Size" d with
+                   | Some (Pdf.Integer n) -> Some n
+                   | _ -> None
+                   end
+               | _ -> None
+         with
+           _ -> None)
+
+let () = Pdfwrite.trailer_size_at := trailer_size_at
+
+(* The malformed file reader reconstructs the latest revision only, so it must
+not be used when an earlier one was asked for: we would silently return the
+wrong revision. *)
+let refuse_malformed_revision revision e =
+  match revision with
+  | Some n when n > 1 ->
+      raise
+        (Pdf.PDFError
+          (Printf.sprintf
+             "Cannot read revision %i: it is malformed, and only the latest revision of a malformed file can be reconstructed. Error was %s"
+             n (Printexc.to_string e)))
+  | _ -> ()
+
 let read_pdf revision upw opw opt i =
   let r =
     if !debug_always_treat_malformed then
-      try read_malformed_pdf upw opw i with
-        e -> report_read_error i e e
+      begin
+        refuse_malformed_revision revision (Pdf.PDFError "debug_always_treat_malformed");
+        try read_malformed_pdf upw opw i with
+          e -> report_read_error i e e
+      end
     else
       try
         let r = read_pdf ?revision upw opw opt i in
@@ -1959,6 +2046,7 @@ let read_pdf revision upw opw opt i =
       | e ->
           if !error_on_malformed then raise e else
             begin
+              refuse_malformed_revision revision e;
               Pdfe.log (Printf.sprintf "Because of error %s, will read as malformed.\n" (Printexc.to_string e));
               try
                 let r = read_malformed_pdf upw opw i in

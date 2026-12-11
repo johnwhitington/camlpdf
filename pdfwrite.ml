@@ -627,6 +627,11 @@ let find_maxobjnum pdf =
 
 let pdf_to_output_updating ?(recrypt = None) encrypt mk_id pdf o =
   if pdf.Pdf.revision_read <> 1 then raise (Pdf.PDFError "cannot update a file read with revision > 1") else
+  (* The update's /Prev must point to the file's last cross-reference section.
+  A document not read from a file's cross-reference sections (one which was
+  created, merged, or reconstructed from a malformed file) has none, and an
+  update to it would be corrupt. *)
+  if pdf.Pdf.first_xref = 0 then raise (Pdf.PDFError "cannot update a document which was not read from a well-formed file") else
   let encrypt =
     match recrypt with None -> encrypt | Some _ -> Some dummy_encryption
   in
@@ -638,6 +643,8 @@ let pdf_to_output_updating ?(recrypt = None) encrypt mk_id pdf o =
   let original_length = o.out_channel_length () in
   let newobjs = null_hash () in
   let deletedobjs = null_hash () in
+  (* The log is kept newest first, so replay it oldest first, so that the
+  latest event for each object number wins. *)
   iter
     (function
      | (n, Pdf.Altered) ->
@@ -646,11 +653,35 @@ let pdf_to_output_updating ?(recrypt = None) encrypt mk_id pdf o =
      | (n, Pdf.Deleted) ->
          Hashtbl.replace deletedobjs n ();
          Hashtbl.remove newobjs n)
-    pdf.Pdf.objects.log;
+    (rev pdf.Pdf.objects.log);
   let reconciled_events =
     sort compare
       (map (fun (x, ()) -> (x, false)) (list_of_hashtbl newobjs) @
        map (fun (x, ()) -> (x, true)) (list_of_hashtbl deletedobjs))
+  in
+  (* An object left unchanged is found through the earlier cross-reference
+  sections. If it is in an object stream, that stream is found by its number
+  through the latest section, so the update must not write or free that number
+  while such an object remains. *)
+  Hashtbl.iter
+    (fun objnum streamnum ->
+       if
+         (Hashtbl.mem newobjs streamnum || Hashtbl.mem deletedobjs streamnum)
+         && not (Hashtbl.mem newobjs objnum || Hashtbl.mem deletedobjs objnum)
+         && Pdf.lookup_obj pdf objnum <> Pdf.Null
+       then
+         raise
+           (Pdf.PDFError
+             (Printf.sprintf
+                "cannot update: object %i is unchanged, but the update would replace or delete object stream %i which holds it"
+                objnum streamnum)))
+    pdf.Pdf.objects.Pdf.object_stream_ids;
+  (* /Size must cover every object number in the file, in this section and in
+  earlier ones. Pdf.objects.maxobjnum is never lowered by deletions, so covers
+  the objects read from the file. *)
+  let size =
+    1 + fold_left max (max (find_maxobjnum pdf) pdf.Pdf.objects.Pdf.maxobjnum)
+          (map fst reconciled_events)
   in
   let final_newobjs = map fst (keep (function (_, false) -> true | _ -> false) reconciled_events) in
   (*Printf.printf "reconciled event log:\n"; iter (fun (n, d) -> Printf.printf "%i %b\n" n d) reconciled_events;*)
@@ -704,7 +735,7 @@ let pdf_to_output_updating ?(recrypt = None) encrypt mk_id pdf o =
     | Pdf.Dictionary trailerdict ->
         Pdf.Dictionary
           (add "/Prev" (Pdf.Integer pdf.Pdf.first_xref)
-            ((add "/Size" (Pdf.Integer (find_maxobjnum pdf + 1))
+            ((add "/Size" (Pdf.Integer size)
               (add "/Root" (Pdf.Indirect pdf.Pdf.root) trailerdict))))
     | _ ->
         raise
@@ -878,12 +909,65 @@ Don't use mk_id when the file is encrypted. If [preserve_objstm] is set,
 existing object streams will be preserved. If [generate_objstm] is set, new
 ones will be generated in addition. To get totally fresh object streams, set
 [preserve_objstm=false, generate_objstm=true]. *)
+(* The byte offset given by the last startxref in file [f], if it can be found
+near the end of the file. *)
+let last_startxref f =
+  let ch = open_in_bin f in
+    try
+      let len = in_channel_length ch in
+      let n = min len 65536 in
+        seek_in ch (len - n);
+        let s = really_input_string ch n in
+          close_in ch;
+          let find_last sub stop =
+            (* The last occurrence of [sub] starting before [stop] *)
+            let rec loop p =
+              if p < 0 then None
+              else if p + String.length sub <= String.length s && String.sub s p (String.length sub) = sub then Some p
+              else loop (p - 1)
+            in
+              loop (stop - 1)
+          in
+            match find_last "%%EOF" (String.length s) with
+            | None -> None
+            | Some eof ->
+                match find_last "startxref" eof with
+                | None -> None
+                | Some p ->
+                    let p = ref (p + 9) in
+                      while !p < eof && Pdf.is_whitespace s.[!p] do incr p done;
+                      let start = !p in
+                        while !p < eof && s.[!p] >= '0' && s.[!p] <= '9' do incr p done;
+                        if !p = start then None else
+                          int_of_string_opt (String.sub s start (!p - start))
+    with
+      e -> close_in_noerr ch; raise e
+
+(* Given a filename and the byte offset of a cross-reference section, return the
+/Size of its trailer dictionary (or cross-reference stream dictionary). Set by
+Pdfread, which has the parser for this. *)
+let trailer_size_at : (string -> int -> int option) ref = ref (fun _ _ -> None)
+
 let pdf_to_file_options
   ?(update = false)
   ?(preserve_objstm = false) ?(generate_objstm = false)
   ?(compress_objstm = true) ?(recrypt = None)
   encrypt mk_id pdf f
 =
+  (* An update is appended to [f], so [f] must be the file the document was
+  read from, unchanged since: its last cross-reference section must be the one
+  the update's /Prev will point to. *)
+  if update && pdf.Pdf.first_xref <> 0 && last_startxref f <> Some pdf.Pdf.first_xref then
+    raise (Pdf.PDFError ("cannot update " ^ f ^ ": it is not the file the document was read from, or has changed since"));
+  (* The update's /Size must be no less than that of the section it follows,
+  which may count free entries above any object now in memory. The updating
+  writer takes maxobjnum as a lower bound. *)
+  if update && pdf.Pdf.first_xref <> 0 then
+    begin match !trailer_size_at f pdf.Pdf.first_xref with
+    | Some s ->
+        pdf.Pdf.objects.Pdf.maxobjnum <- max pdf.Pdf.objects.Pdf.maxobjnum (s - 1)
+    | None -> ()
+    end;
   if mk_id then Pdf.change_id pdf f;
   let ch =
     if update then open_out_gen [Open_binary; Open_append] 0 f else open_out_bin f
