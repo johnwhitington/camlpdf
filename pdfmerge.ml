@@ -546,7 +546,7 @@ let merge_acroforms pdf pdfs =
 
 let max_version_number pdfs =
   if pdfs = [] then raise (Invalid_argument "max_version_number") else
-    hd (sort compare (map (fun p -> (p.Pdf.major, p.Pdf.minor)) pdfs))
+    hd (sort (fun a b -> compare b a) (map (fun p -> (p.Pdf.major, p.Pdf.minor)) pdfs))
 
 let merge_pdfs retain_numbering do_remove_duplicate_fonts ?(process_struct_trees=true) ?(add_toplevel_document=false) names pdfs ranges =
   if process_struct_trees && length (setify names) < length names then
