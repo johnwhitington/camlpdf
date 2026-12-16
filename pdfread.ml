@@ -1004,7 +1004,7 @@ let lex_stream_object
                     for x = 1 to n * 2 do
                       dropwhite i;
                       rawnums =|
-                        match lex_number i with
+                        match lex_int_fast i with
                         | LexInt i -> i
                         | k ->
                             raise
