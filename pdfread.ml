@@ -556,6 +556,40 @@ let lex_stream i p previous_lexemes lexobj opt =
           end
       | _ -> fail ()
 
+(* Lex [word] exactly, followed by whitespace, a delimiter or end of input,
+giving [lexeme] and leaving the position just after it. Anything else seeks
+back to where it started and goes to [fallback], so the result is always what
+[fallback] would have given. A fast path for common keywords, which avoids the
+allocation and double scan of the general lexer. *)
+let lex_fixed i word lexeme fallback =
+  let p = i.pos_in () in
+  let l = String.length word in
+  let k = ref 0 in
+    while !k < l && i.input_byte () = Char.code word.[!k] do incr k done;
+    if !k = l &&
+       (let c = i.input_byte () in
+          c = Pdfio.no_more || is_whitespace_or_delimiter (Char.chr c))
+    then (i.seek_in (p + l); lexeme)
+    else (i.seek_in p; fallback i)
+
+(* The same for integers: an optional '-' and 1 to 18 decimal digits, followed
+by whitespace, a delimiter or end of input. Anything else (a '+', '.', an
+exponent, '_', more digits, '--' and so on) goes to [lex_number], which decides
+what int_of_string and float_of_string make of it. *)
+let lex_int_fast i =
+  let p = i.pos_in () in
+  let neg = i.input_byte () = Char.code '-' in
+  if not neg then i.seek_in p;
+  let start = if neg then p + 1 else p in
+  let acc = ref 0 and n = ref 0 and c = ref (i.input_byte ()) in
+    while !c >= 48 && !c <= 57 && !n < 18 do
+      acc := !acc * 10 + !c - 48; incr n; c := i.input_byte ()
+    done;
+    if !n > 0 && (!c = Pdfio.no_more || is_whitespace_or_delimiter (Char.chr !c)) then
+      (i.seek_in (start + !n); LexInt (if neg then ~- !acc else !acc))
+    else
+      (i.seek_in p; lex_number i)
+
 (* Find the next lexeme in the channel and return it. The latest-first lexeme
 list [previous_lexemes] contains all things thus-far lexed. [dictlevel] is a
 number representing the dictionary and/or array nesting level. If [endonstream]
@@ -569,10 +603,11 @@ let lex_next dictlevel arraylevel endonstream i previous_lexemes p opt lexobj =
       rewind i;
       match chr1 with
       | '%' -> lex_comment i
-      | 't' | 'f' -> lex_bool i
+      | 't' -> lex_fixed i "true" (LexBool true) lex_bool
+      | 'f' -> lex_fixed i "false" (LexBool false) lex_bool
       | '/' -> lex_name i
-      | x when (x >= '0' && x <= '9') || x = '+' || x = '-' || x = '.' ->
-          lex_number i
+      | x when (x >= '0' && x <= '9') || x = '-' -> lex_int_fast i
+      | '+' | '.' -> lex_number i
       | '[' -> nudge i; incr arraylevel; LexLeftSquare
       | ']' -> nudge i; decr arraylevel; LexRightSquare
       | '(' -> lex_string i
@@ -606,6 +641,11 @@ let lex_next dictlevel arraylevel endonstream i previous_lexemes p opt lexobj =
                      then StopLexing
                      else lex_stream i p previous_lexemes lexobj opt
                 end
+      | 'n' -> lex_fixed i "null" LexNull lex_keyword
+      | 'o' -> lex_fixed i "obj" LexObj lex_keyword
+      | 'e' ->
+          lex_fixed i "endobj" LexEndObj
+            (fun i -> lex_fixed i "endstream" LexEndStream lex_keyword)
       | x when x >= 'a' && x <= 'z' -> lex_keyword i
       | 'I' -> StopLexing (* We've hit an ID marker in an inline image *)
       | c -> (*Pdfe.log (Printf.sprintf "lexnone with character %C\n" c);*) LexNone
