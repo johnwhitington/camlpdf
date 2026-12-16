@@ -276,7 +276,8 @@ type input =
    set_offset : pos -> unit;
    caml_channel : in_channel option;
    source : string;
-   input_bytes : bytes -> int -> int -> unit}
+   input_bytes : bytes -> int -> int -> unit;
+   rewind : unit -> unit}
 
 (* A general type for output functions, allowing parameterisation as above. *)
 type output =
@@ -373,7 +374,11 @@ let input_of_channel ?(source = "channel") ch =
                                bigarray_unsafe_set d (!pos + x) (int_of_char (Bytes.unsafe_get buf x))
                              done;
                              pos := !pos + n
-                         done))}
+                         done));
+     rewind =
+       (fun () ->
+          let p = !pos - 1 in
+            if p < 0 then raise (Sys_error "Invalid argument") else pos := p)}
 
 (* Create input functions from a. *)
 let input_of_stream ?(source = "bytes") s =
@@ -412,7 +417,9 @@ let input_of_stream ?(source = "bytes") s =
                   for x = o to o + l - 1 do bset_unsafe b x no_more done;
                 if last > first then
                   blit_bytes !(s.data) first b (o + first - s.pos) (last - first);
-                s.pos <- s.pos + l)}
+                s.pos <- s.pos + l);
+         rewind =
+           (fun () -> s.pos <- s.pos - 1)}
 
 (* Create input functions from a Pdfio.bytes *)
 let input_of_bytes ?(source = "bytes") b =
@@ -473,7 +480,12 @@ let input_of_string ?(source = "string") s =
                  if avail > 0 then blit_string_to_bytes s !pos b o' avail;
                  for x = o' + avail to o' + l - 1 do bset_unsafe b x no_more done;
                  pos := !pos + l
-             end)}
+             end);
+      rewind =
+        (fun () ->
+           let p = !pos - 1 in
+             if p < 0 then failwith "string seek_in: seek before beginning";
+             pos := p)}
 
 (* Output functions over channels *)
 let output_of_channel ch =
@@ -584,9 +596,9 @@ let read_char_back i =
       i.seek_in (pos - 1);
       chr
 
-(* Go back one character in a file. *)
+(* Go back one character in a file. The same as i.seek_in (i.pos_in () - 1). *)
 let rewind i =
-  i.seek_in (i.pos_in () - 1)
+  i.rewind ()
 
 (* Read a character, leaving the position unchanged. *)
 let peek_char i =

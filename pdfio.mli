@@ -19,6 +19,7 @@ type bytes
 - [caml_channel] is the underlying OCaml channel (if any) of the input.
 - [source] is a string used to indicate the original source of the data, for debugging purposes.
 - [input_bytes b o l] reads [l] bytes into [b] starting at offset [o], advancing the position by [l]. It behaves as [l] calls to [input_byte], except that an input based on an OCaml channel raises [End_of_file] if the input runs out. Inputs not based on channels give 255 for each byte past the end of input. Raises [Invalid_argument] if [o] and [l] do not describe a valid range of [b].
+- [rewind ()] moves back one position. It behaves as [seek_in (pos_in () - 1)], but is faster.
 
 *)
 type input =
@@ -30,7 +31,8 @@ type input =
    set_offset : int -> unit;
    caml_channel : in_channel option;
    source : string;
-   input_bytes : bytes -> int -> int -> unit}
+   input_bytes : bytes -> int -> int -> unit;
+   rewind : unit -> unit}
 
 (** An output.
 
