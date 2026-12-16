@@ -1620,16 +1620,27 @@ let read_pdf ?revision user_pw owner_pw opt i =
                  | XRefPlain (offset, gen) -> objnumbers =| n
                  | _ -> ())
               xrefs;
-              map
-                (if opt then
-                   fun o ->
-                     let num, parsed =
-                       parse (lex_object i xrefs parse opt o)
-                     in
-                       num, (ref (Pdf.Parsed parsed), getgen o)
-                   else
-                     fun o -> o, (ref Pdf.ToParse, getgen o))
-                !objnumbers
+              if opt then
+                (* Read the objects in the order they appear in the file, so
+                   that reads are close together, but give the results in the
+                   original order. *)
+                let offset o =
+                  match xrefs_table_find xrefs o with
+                  | Some (XRefPlain (off, _)) -> off
+                  | _ -> 0
+                in
+                let read = Hashtbl.create (length !objnumbers) in
+                  iter
+                    (fun o ->
+                       Hashtbl.replace read o (parse (lex_object i xrefs parse opt o)))
+                    (sort (fun a b -> compare (offset a) (offset b)) !objnumbers);
+                  map
+                    (fun o ->
+                       let num, parsed = Hashtbl.find read o in
+                         num, (ref (Pdf.Parsed parsed), getgen o))
+                    !objnumbers
+              else
+                map (fun o -> o, (ref Pdf.ToParse, getgen o)) !objnumbers
           in
           if !read_debug then (Pdfe.log (Printf.sprintf "Reading stream objects\n"));
           let objects_stream =
@@ -1671,16 +1682,27 @@ let read_pdf ?revision user_pw owner_pw opt i =
                          mkpartial
                            objects_nonstream (Pdf.Dictionary !trailerdict)
                        in
-                         map
-                           (function (s, is) ->
-                              let r =
-                                lex_stream_object
-                                  i xrefs parse opt s is user_pw owner_pw
-                                  partial (getgen s)
-                              in
+                         (* Read the object streams in file order, as above. *)
+                         let offset s =
+                           match xrefs_table_find xrefs s with
+                           | Some (XRefPlain (off, _)) -> off
+                           | _ -> 0
+                         in
+                         let read = Hashtbl.create (length inputs_to_lex_stream_object) in
+                           iter
+                             (fun (s, is) ->
+                                Hashtbl.replace read s
+                                  (lex_stream_object
+                                     i xrefs parse opt s is user_pw owner_pw
+                                     partial (getgen s)))
+                             (sort
+                                (fun (a, _) (b, _) -> compare (offset a) (offset b))
+                                inputs_to_lex_stream_object);
+                           map
+                             (function (s, _) ->
                                 postdeletes := s::!postdeletes;
-                                r)
-                           inputs_to_lex_stream_object
+                                Hashtbl.find read s)
+                             inputs_to_lex_stream_object
                      in
                        flatten outputs_from_lex_stream_object
                end
