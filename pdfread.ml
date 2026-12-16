@@ -830,86 +830,71 @@ type partial_parse_element =
       print_lexeme l;
       flprint "\n"*)
 
-(* Parse stage one. *)
-let parse_R ts =
-  let rec parse_R_inner r = function
-    | [] -> rev r
-    | LexInt o::LexInt _::LexR::rest ->
-        parse_R_inner (Parsed (Pdf.Indirect o)::r) rest
-    | LexComment _::t -> parse_R_inner r t
-    | LexNull::t -> parse_R_inner (Parsed Pdf.Null::r) t
-    | LexBool b::t -> parse_R_inner (Parsed (Pdf.Boolean b)::r) t
-    | LexInt i::t -> parse_R_inner (Parsed (Pdf.Integer i)::r) t
-    | LexReal f::t -> parse_R_inner (Parsed (Pdf.Real f)::r) t
-    | LexString s::t -> parse_R_inner (Parsed (Pdf.String s)::r) t
-    | LexName n::t -> parse_R_inner (Parsed (Pdf.Name n)::r) t
-    | h::t -> parse_R_inner (Lexeme h::r) t
-  in
-    parse_R_inner [] ts
+(* Parsing. This is a single pass over the lexemes, building objects as it
+goes. *)
 
-let process_parse_dictionary elts =
+(* The object for an atomic lexeme, if it is one. *)
+let is_atom = function
+  | LexNull | LexBool _ | LexInt _ | LexReal _ | LexString _ | LexName _ -> true
+  | _ -> false
+
+let atom = function
+  | LexNull -> Pdf.Null
+  | LexBool b -> Pdf.Boolean b
+  | LexInt i -> Pdf.Integer i
+  | LexReal f -> Pdf.Real f
+  | LexString s -> Pdf.String s
+  | LexName n -> Pdf.Name n
+  | _ -> raise (Pdf.PDFError "atom")
+
+(* Parse the contents of a dictionary, its "<<" already read. [objs] is the
+reversed list of objects so far, paired into keys and values at the end. *)
+let rec parse_dictionary objs bad = function
+  | LexInt o::LexInt _::LexR::t -> parse_dictionary (Pdf.Indirect o::objs) bad t
+  | LexComment _::t -> parse_dictionary objs bad t
+  | LexLeftDict::t -> let d, t = parse_dictionary [] false t in parse_dictionary (d::objs) bad t
+  | LexLeftSquare::t -> let a, t = parse_array [] false t in parse_dictionary (a::objs) bad t
+  | LexRightDict::t -> finish_dictionary objs bad, t
+  | [] -> finish_dictionary objs bad, []
+  | h::t when is_atom h -> parse_dictionary (atom h::objs) bad t
+  | _::t -> parse_dictionary objs true t
+
+and finish_dictionary objs bad =
   let rec mkpairs pairs = function
-  | [] -> pairs
-  | Parsed v::Parsed (Pdf.Name k)::t -> mkpairs ((k, v)::pairs) t
-  | _ -> raise (Pdf.PDFError "parse_dictionary")
+    | [] -> Some pairs
+    | v::Pdf.Name k::t -> mkpairs ((k, v)::pairs) t
+    | _ -> None
   in
-    try
-      Parsed (Pdf.Dictionary (mkpairs [] elts))
-    with
-      Pdf.PDFError "parse_dictionary" ->
-        Pdfe.log
-          "Malformed file: odd length dictionary. Carrying on...\n";
-        Parsed (Pdf.Dictionary [])
+    match if bad then None else mkpairs [] objs with
+    | Some pairs -> Pdf.Dictionary pairs
+    | None ->
+        Pdfe.log "Malformed file: odd length dictionary. Carrying on...\n";
+        Pdf.Dictionary []
 
-let process_parse_array elts =
-  let arry =
-    rev_map
-      (function
-       | Parsed x -> x
-       | _ -> raise (Pdf.PDFError "parse_array"))
-      elts
-  in
-    Parsed (Pdf.Array arry)
+(* Parse the contents of an array, its "[" already read. [objs] is the reversed
+list of objects so far. *)
+and parse_array objs bad = function
+  | LexInt o::LexInt _::LexR::t -> parse_array (Pdf.Indirect o::objs) bad t
+  | LexComment _::t -> parse_array objs bad t
+  | LexLeftDict::t -> let d, t = parse_dictionary [] false t in parse_array (d::objs) bad t
+  | LexLeftSquare::t -> let a, t = parse_array [] false t in parse_array (a::objs) bad t
+  | LexRightSquare::t -> finish_array objs bad, t
+  | [] -> finish_array objs bad, []
+  | h::t when is_atom h -> parse_array (atom h::objs) bad t
+  | _::t -> parse_array objs true t
 
-(* Read everything to the close of the dictionary *)
-let rec parse_dictionary sofar = function
-  | [] ->
-      process_parse_dictionary sofar, [] 
-  | Lexeme LexLeftDict::t ->
-      let dict, rest = parse_dictionary [] t in
-        parse_dictionary (dict::sofar) rest
-  | Lexeme LexLeftSquare::t ->
-      let arr, rest = parse_array [] t in
-        parse_dictionary (arr::sofar) rest
-  | Lexeme LexRightDict::t ->
-      process_parse_dictionary sofar, t
-  | h::t ->
-      parse_dictionary (h::sofar) t
+and finish_array objs bad =
+  if bad then raise (Pdf.PDFError "parse_array") else Pdf.Array (rev objs)
 
-(* Read everything to the close of the array *)
-and parse_array sofar = function
-  | [] ->
-      process_parse_array sofar, []
-  | Lexeme LexLeftDict::t ->
-      let dict, rest = parse_dictionary [] t in
-        parse_array (dict::sofar) rest
-  | Lexeme LexLeftSquare::t ->
-      let arr, rest = parse_array [] t in
-        parse_array (arr::sofar) rest
-  | Lexeme LexRightSquare::t ->
-      process_parse_array sofar, t
-  | h::t ->
-      parse_array (h::sofar) t
-
-(* Main function *)
+(* Parse the top level, giving objects and stray lexemes in order, for
+parse_finish to recognise. *)
 let rec parse_to_tree sofar = function
-  | Lexeme LexLeftDict::t ->
-      let dict, rest = parse_dictionary [] t in
-        parse_to_tree (dict::sofar) rest
-  | Lexeme LexLeftSquare::t ->
-      let arr, rest = parse_array [] t in
-        parse_to_tree (arr::sofar) rest
-  | h::t -> parse_to_tree (h::sofar) t
+  | LexInt o::LexInt _::LexR::t -> parse_to_tree (Parsed (Pdf.Indirect o)::sofar) t
+  | LexComment _::t -> parse_to_tree sofar t
+  | LexLeftDict::t -> let d, t = parse_dictionary [] false t in parse_to_tree (Parsed d::sofar) t
+  | LexLeftSquare::t -> let a, t = parse_array [] false t in parse_to_tree (Parsed a::sofar) t
+  | h::t when is_atom h -> parse_to_tree (Parsed (atom h)::sofar) t
+  | h::t -> parse_to_tree (Lexeme h::sofar) t
   | [] -> rev sofar
 
 let parse_finish_read_stream o d obj s =
@@ -970,7 +955,7 @@ let parse_finish ?(failure_is_ok = false) q =
 let parse ?(failure_is_ok = false) lexemes =
   try
     parse_finish
-      ~failure_is_ok:failure_is_ok (parse_to_tree [] (parse_R lexemes))
+      ~failure_is_ok:failure_is_ok (parse_to_tree [] lexemes)
   with
     Pdf.PDFError _ as e ->
       if failure_is_ok then (max_int, Pdf.Null) else raise e
