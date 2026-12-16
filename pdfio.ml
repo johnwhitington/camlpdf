@@ -293,17 +293,55 @@ type output =
 let check_range name b o l =
   if o < 0 || l < 0 || o > bytes_size b - l then raise (Invalid_argument name)
 
-(* Create input functions from a channel. *)
+(* Create input functions from a channel.
+
+The input keeps its own position and its own buffer of the file, so that
+input_byte, pos_in and seek_in are plain OCaml operations. The difference is
+that the channel's own position no longer follows the input's, so a caller must
+not mix reading the channel directly with using the input. Nor may the input be
+used from more than one domain at once.
+*)
+
 let input_of_channel ?(source = "channel") ch =
   let offset = ref 0 in
+  let bufsize = 65536 in
+  let buf = Bytes.create bufsize in
+  let buf_start = ref 0 and buf_len = ref 0 in
+  let pos = ref (pos_in ch) in
+  let refill p =
+    seek_in ch p;
+    let n = input ch buf 0 bufsize in
+      buf_start := p;
+      buf_len := n;
+      n > 0
+  in
+  let input_byte () =
+    let p = !pos in
+      if p >= !buf_start && p < !buf_start + !buf_len then
+        begin
+          pos := p + 1;
+          Char.code (Bytes.get buf (p - !buf_start))
+        end
+      else if refill p then
+        begin
+          pos := p + 1;
+          Char.code (Bytes.get buf 0)
+        end
+      else
+        no_more
+  in
     {pos_in =
-       (fun () -> pos_in ch - !offset);
+       (fun () -> !pos - !offset);
      seek_in =
-       (fun x -> seek_in ch (x + !offset));
+       (fun x ->
+          let p = x + !offset in
+            if p < 0 then raise (Sys_error "Invalid argument") else pos := p);
      input_char =
-       (fun () -> try Some (input_char ch) with End_of_file -> None);
-     input_byte =
-       (fun () -> try input_byte ch with End_of_file -> no_more);
+       (fun () ->
+          match input_byte () with
+          | x when x = no_more -> None
+          | x -> Some (Char.chr x));
+     input_byte;
      in_channel_length =
        in_channel_length ch;
      set_offset =
@@ -313,20 +351,29 @@ let input_of_channel ?(source = "channel") ch =
      input_bytes =
        (fun b o l ->
           check_range "Pdfio.input_bytes" b o l;
+          let p = !pos in
           match b with
-          | Short s -> really_input ch s o l
-          | Long d ->
-              let chunk = 65536 in
-              let buf = Bytes.create (min l chunk) in
-              let pos = ref o in
-                while !pos < o + l do
-                  let n = min chunk (o + l - !pos) in
-                    really_input ch buf 0 n;
-                    for x = 0 to n - 1 do
-                      bigarray_unsafe_set d (!pos + x) (int_of_char (Bytes.unsafe_get buf x))
-                    done;
-                    pos := !pos + n
-                done)}
+          | Short s when p >= !buf_start && p + l <= !buf_start + !buf_len ->
+              Bytes.blit buf (p - !buf_start) s o l;
+              pos := p + l
+          | _ ->
+              seek_in ch p;
+              Fun.protect ~finally:(fun () -> pos := pos_in ch)
+                (fun () ->
+                   match b with
+                   | Short s -> really_input ch s o l
+                   | Long d ->
+                       let chunk = 65536 in
+                       let buf = Bytes.create (min l chunk) in
+                       let pos = ref o in
+                         while !pos < o + l do
+                           let n = min chunk (o + l - !pos) in
+                             really_input ch buf 0 n;
+                             for x = 0 to n - 1 do
+                               bigarray_unsafe_set d (!pos + x) (int_of_char (Bytes.unsafe_get buf x))
+                             done;
+                             pos := !pos + n
+                         done))}
 
 (* Create input functions from a. *)
 let input_of_stream ?(source = "bytes") s =

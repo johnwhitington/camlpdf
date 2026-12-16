@@ -59,7 +59,9 @@ val no_more : int
 
 (** {2 Building inputs} *)
 
-(** Make an input from an OCaml input channel. *)
+(** Make an input from an OCaml input channel. The input buffers the file
+itself and keeps its own position, so once it is made, do not also read the
+channel directly, and do not use the input from more than one domain at once. *)
 val input_of_channel : ?source:string -> in_channel -> input
 
 (** Make an input from a bytes. *)
