@@ -838,57 +838,30 @@ type text_extractor =
   {convert: int -> string * int list; (* Glyph name, List of unicode codepoints *)
    font: font}
 
-(* Encode utf16be *)
-let utf16be_of_codepoint u =
-  if u < 0 || u > 0x10FFFF then
-    raise (Invalid_argument "utf16be_of_codepoints")
-  else
-    (* Two bytes, bottom one first *)
-    let bytes_of_double x = [x lsr 8; x land 255] in
-      if u < 0x10000 then bytes_of_double u else
-        let u' = u - 0x10000
-        in let w1 = 0xD800
-        in let w2 = 0xDC00 in
-          let w1 = w1 lor (u' lsr 10)
-          in let w2 = w2 lor (u' land 0b1111111111) in
-            bytes_of_double w1 @ bytes_of_double w2
-
+(* A UTF-16BE string, with byte order mark, from a list of unicode codepoints.
+A surrogate, which UTF-16 cannot represent on its own, becomes U+FFFD. *)
 let utf16be_of_codepoints l =
-  implode (['\254'; '\255'] @ map char_of_int (flatten (map utf16be_of_codepoint l)))
+  let b = Buffer.create (2 * length l + 2) in
+    Buffer.add_string b "\254\255";
+    iter
+      (fun c ->
+         Buffer.add_utf_16be_uchar b
+           (if Uchar.is_valid c then Uchar.of_int c
+            else if c >= 0xD800 && c <= 0xDFFF then Uchar.rep
+            else raise (Invalid_argument "utf16be_of_codepoints")))
+      l;
+    Buffer.contents b
 
-(* Return a list of codepoints from a UTF-16BE string. See RFC2871 *)
-let fail2 () =
-  raise (Invalid_argument "codepoints_of_utf16be")
-
-let rec codepoints_of_utf16be_inner prev = function
-  | [] -> rev prev
-  | [w1] -> fail2 ()
-  | [w1a; w1b] ->
-      let w1 = (w1a lsl 8) lor w1b in
-        if w1 < 0xD800 || w1 > 0xDFFF then
-          codepoints_of_utf16be_inner (w1::prev) []
-        else
-          fail2 ()
-  | [_; _; _] -> fail2 ()
-  | w1a::w1b::w2a::w2b::more ->
-      let w1 = (w1a lsl 8) lor w1b in
-        if w1 < 0xD800 || w1 > 0xDFFF then
-          codepoints_of_utf16be_inner (w1::prev) (w2a::w2b::more)
-        else
-          if w1 >= 0xD800 && w1 <= 0xDBFF then
-            let w2 = (w2a lsl 8) lor w2b in
-              if w2 >= 0xDC00 && w2 <= 0xDFFF then
-                let ho = w1 land 0b1111111111
-                in let lo = w2 land 0b1111111111 in
-                  codepoints_of_utf16be_inner
-                    ((((ho lsl 10) lor lo) + 0x10000)::prev) more
-              else
-                fail2 ()
-          else
-            fail2 ()
-
+(* The unicode codepoints of a UTF-16BE string, without byte order mark. *)
 let codepoints_of_utf16be str =
-  codepoints_of_utf16be_inner [] (map int_of_char (explode str))
+  let rec go a i =
+    if i >= String.length str then rev a else
+      let d = String.get_utf_16be_uchar str i in
+        if Uchar.utf_decode_is_valid d
+          then go (Uchar.to_int (Uchar.utf_decode_uchar d)::a) (i + Uchar.utf_decode_length d)
+          else raise (Invalid_argument "codepoints_of_utf16be")
+  in
+    go [] 0
 
 (* Build a hashtable for lookups based on an encoding *)
 let rec add_encoding addvals = function
@@ -1138,25 +1111,18 @@ let codepoint_of_pdfdocencoding_character i =
     with
       _ -> raise (Pdf.PDFError (Printf.sprintf "codepoint_of_pdfdocencoding: bad text string 2 (char %i)\n" i))
 
-(* Build a UTF-8 string from a list of unicode codepoints. *)
-let get_utf8_chars c =
-  if c <= 0x00_00_00_7F then [c]
-  else if c <= 0x00_00_07_FF then
-    [(c lsr 6) lor 0b11_00_00_00;
-     c land 0b11_11_11 lor 0b10_00_00_00]
-  else if c <= 0x00_00_FF_FF then
-    [(c lsr 12) lor 0b11_10_00_00;
-     (c lsr 6) land 0b00_11_11_11 lor 0b10_00_00_00;
-     c land 0b00_11_11_11 lor 0b10_00_00_00]
-  else if c <= 0x00_10_FF_FF then
-    [(c lsr 18) lor 0b11_11_00_00;
-     (c lsr 12) land 0b00_11_11_11 lor 0b10_00_00_00;
-     (c lsr 6) land 0b00_11_11_11 lor 0b10_00_00_00;
-     c land 0b00_11_11_11 lor 0b10_00_00_00]
-  else raise (Pdf.PDFError "bad unicode codepoint")
-
-let utf8_of_codepoints codepoints = 
-  implode (map char_of_int (flatten (map get_utf8_chars codepoints)))
+(* Build a UTF-8 string from a list of unicode codepoints. A surrogate, which
+UTF-8 cannot represent, becomes U+FFFD. *)
+let utf8_of_codepoints codepoints =
+  let b = Buffer.create (length codepoints) in
+    iter
+      (fun c ->
+         Buffer.add_utf_8_uchar b
+           (if Uchar.is_valid c then Uchar.of_int c
+            else if c >= 0xD800 && c <= 0xDFFF then Uchar.rep
+            else raise (Pdf.PDFError "bad unicode codepoint")))
+      codepoints;
+    Buffer.contents b
 
 let codepoints_of_pdfdocstring s =
   if is_unicode s then
@@ -1168,48 +1134,22 @@ let utf8_of_pdfdocstring s =
   (*Printf.printf "utf8_of_pdfdocstring: Pdf string is %S\n" s;*)
   utf8_of_codepoints (codepoints_of_pdfdocstring s)
 
-(* Build a PDFDocEncoding or UTF16BE string from a UTF8 encoded string *)
-let rec codepoints_of_utf8 a = function
-  | [] -> rev a
-  | c::cs
-      when c lsr 7 = 0 ->
-        codepoints_of_utf8 (c::a) cs
-  | c::c2::cs
-      when c lsr 5 = 0b110 && c2 lsr 6 = 0b10 ->
-        codepoints_of_utf8
-          (((c land 0b000_11111) lsl 6) lor (c2 land 0b00_11_11_11)::a) cs
-  | c::c2::c3::cs
-      when c lsr 4 = 0b1110 && c2 lsr 6 = 0b10 && c3 lsr 6 = 0b10 ->
-        codepoints_of_utf8
-          (((c land 0b0000_1111) lsl 12) lor ((c2 land 0b00_11_11_11) lsl 6) lor (c3 land 0b00_11_11_11)::a)
-          cs
-  | c::c2::c3::c4::cs
-      when c lsr 3 = 0b11110 && c2 lsr 6 = 0b10 && c3 lsr 6 = 0b10 && c4 lsr 6 = 0b10 ->
-        codepoints_of_utf8
-          (((c land 0b00000_111) lsl 18) lor ((c2 land 0b00_11_11_11) lsl 12) lor ((c3 land 0b00_11_11_11) lsl 6) lor (c4 land 0b00_11_11_11)::a)
-          cs
-  | _ ->
-      raise (Pdf.PDFError "Bad UTF8 in codepoints_of_utf8\n")
+(* The unicode codepoints of a UTF-8 string. *)
+let codepoints_of_utf8 s =
+  let rec go a i =
+    if i >= String.length s then rev a else
+      let d = String.get_utf_8_uchar s i in
+        if Uchar.utf_decode_is_valid d
+          then go (Uchar.to_int (Uchar.utf_decode_uchar d)::a) (i + Uchar.utf_decode_length d)
+          else raise (Pdf.PDFError "Bad UTF8 in codepoints_of_utf8\n")
+  in
+    go [] 0
 
-let codepoints_of_utf8 s = codepoints_of_utf8 [] (map int_of_char (explode s))
-
-(* Looks up each codepoint in the adobe glyphmap, and look up that name in
-name_to_pdf above, raising the exception only if we find something that can't
-be handled. *)
-let rec pdfdocencoding_of_codepoints sofar = function
-  | [] -> rev sofar
-  | c::cs ->
-       try
-         pdfdocencoding_of_codepoints
-           ((Hashtbl.find Pdfglyphlist.name_to_pdf_hashes
-               (Hashtbl.find (Pdfglyphlist.reverse_glyph_hashes ()) [c]))::sofar)
-           cs
-       with
-         Not_found -> raise Exit
-
+(* PDFDocEncoding if every codepoint has a byte there, UTF16BE otherwise. *)
 let pdfdocstring_of_codepoints codepoints =
-  try implode (map char_of_int (pdfdocencoding_of_codepoints [] codepoints)) with
-    Exit -> utf16be_of_codepoints codepoints
+  match option_map Pdfglyphlist.pdfdocencoding_of_codepoint codepoints with
+  | bytes when length bytes = length codepoints -> implode (map char_of_int bytes)
+  | _ -> utf16be_of_codepoints codepoints
 
 let pdfdocstring_of_utf8 s =
   (*Printf.printf "utf8_of_pdfdocstring: JSON string is %S\n" s;*)

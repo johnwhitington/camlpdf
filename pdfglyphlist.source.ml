@@ -57,9 +57,8 @@ let glyphmap =
 
 let name_to_pdf =
   [
-  (* New items from ISO Standard D.3... These appear in annotation text, even though it's a text string. *)
-  (* FIXME: Should we add all the codepoints, even those called undefined, to allow failures to be tracked? *)
-  "/controlCR", 0o015; "/controlLF", 0o012; "/controlHT", 0o013;
+  (* New items from ISO Standard D.3 ... These appear in annotation text, even though it's a text string. *)
+  "/controlCR", 0o015; "/controlLF", 0o012; "/controlHT", 0o011; "/controlFF", 0o014;
   (* Original items from 1.6 spec *)
   "/A", 0o101; "/AE", 0o306; "/Aacute", 0o301; "/Acircumflex", 0o302;
   "/Adieresis", 0o304; "/Agrave", 0o300; "/Aring", 0o305; "/Atilde", 0o303;
@@ -90,7 +89,7 @@ let name_to_pdf =
   "/egrave", 0o350; "/eight", 0o070; "/ellipsis", 0o203; "/emdash", 0o204;
   "/endash", 0o205; "/equal", 0o075; "/eth", 0o360; "/exclam", 0o041;
   "/exclamdown", 0o241; "/f", 0o146; "/fi", 0o223; "/five", 0o065; "/fl",
-  0o223; "/florin", 0o206; "/four", 0o064; "/fraction", 0o207; "/g", 0o147;
+  0o224; "/florin", 0o206; "/four", 0o064; "/fraction", 0o207; "/g", 0o147;
   "/germandbls", 0o337; "/grave", 0o140; "/greater", 0o076; "/guillemotleft",
   0o253; "/guillemotright", 0o273; "/guilsinglleft", 0o210; "/guilsinglright",
   0o211; "/h", 0o150; "/hungarumlaut", 0o034; "/hyphen", 0o055; "/i", 0o151;
@@ -595,3 +594,21 @@ let name_to_pdf_hashes =
 
 let reverse_name_to_pdf_hashes =
   hashtable_of_dictionary (map (fun (a, b) -> (b, a)) name_to_pdf)
+
+(* Unicode codepoint to PDFDocEncoding byte, built from [name_to_pdf] and
+[glyph_hashes]. Going from each byte's own glyph name means the choice of name
+for a codepoint, where the glyph list has more than one, does not matter. *)
+let pdfdocencoding_hashes =
+  memoize
+    (fun () ->
+       let table = Hashtbl.create 256 in
+         iter
+           (fun (name, byte) ->
+              match Hashtbl.find (glyph_hashes ()) name with
+              | [c] -> if not (Hashtbl.mem table c) then Hashtbl.add table c byte
+              | _ | exception Not_found -> ())
+           name_to_pdf;
+         table)
+
+let pdfdocencoding_of_codepoint c =
+  Hashtbl.find_opt (pdfdocencoding_hashes ()) c

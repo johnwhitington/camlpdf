@@ -17,6 +17,9 @@ val name_to_pdf_hashes : (string, int) Hashtbl.t
 (** Convert a PDF encoding number to glyph name, hash table version. *)
 val reverse_name_to_pdf_hashes : (int, string) Hashtbl.t
 
+(** The PDFDocEncoding byte for a unicode codepoint, if it has one. *)
+val pdfdocencoding_of_codepoint : int -> int option
+
 (** Convert a glyph name to a Windows encoding number *)
 val name_to_win : (string * int) list
 

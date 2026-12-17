@@ -46,7 +46,7 @@ val string_replace_all : string -> string -> string -> string
 (** The same, but provide a function for the replacement string *)
 val string_replace_all_lazy : string -> (unit -> string) -> string -> string
 
-(** The standard OCaml [starts_with] function, for versions of OCaml too old to have it. *)
+(** [starts_with prefix s] is [String.starts_with ~prefix s]. *)
 val starts_with : string -> string -> bool
 
 (** {2 Lists} *)

@@ -4,7 +4,12 @@
 change these (for example by calling [Pdf.remove_unreferenced] on the PDF)
 before writing.
 
-Encryption support is part of the [Pdfwrite] module, since files are encrypted when they're written. *)
+Encryption support is part of the [Pdfwrite] module, since files are encrypted when they're written.
+
+Passwords are given in UTF-8. For 40 bit, 128 bit and AES (128 bit)
+encryption, they are converted to PDFDocEncoding, as the standard requires.
+When encrypting, a password which cannot be converted is an error. When
+decrypting, it is a wrong password. *)
 
 (** If this is set, various debug is produced on standard output. On startup, is set to false *)
 val crypt_debug : bool ref

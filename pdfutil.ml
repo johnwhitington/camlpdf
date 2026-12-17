@@ -4,14 +4,9 @@ top level, so their names are considered reserved words in other modules.
 
 All functions in this module are tail-recursive, unless otherwise noted. *)
 
-let rec position_gen n e = function
-  [] -> None
-| e'::t when e = e' -> Some n
-| _::t -> position_gen (n + 1) e t
+let position e l = List.find_index (fun e' -> e = e') l
 
-let position e l = position_gen 0 e l
-
-let position_1 e l = position_gen 1 e l
+let position_1 e l = Option.map succ (position e l)
 
 (* Does [x] (of length [xlen]) occur in [s] at position [p]? *)
 let matches_at s p x xlen =
@@ -104,11 +99,10 @@ let flatten lists =
 
 let rev_map = List.rev_map
 
-let map f l =
-  rev (List.rev_map f l)
+(* Tail-recursive in OCaml 5.1 and later. *)
+let map = List.map
 
-let map2 f a b =
-  rev (List.rev_map2 f a b)
+let map2 = List.map2
 
 let split l =
   let rec split_inner (l1, l2) = function
@@ -258,15 +252,8 @@ let split_around_two p l =
   split_around_two_inner p [] [] l
 
 (* Count the number of elements matching a predicate. *)
-let rec lcount_inner p c = function
-  | [] -> c
-  | h::t ->
-      if p h
-        then lcount_inner p (c + 1) t
-        else lcount_inner p c t
-
 let lcount p l =
-  lcount_inner p 0 l
+  List.fold_left (fun c x -> if p x then c + 1 else c) 0 l
 
 (* Find the position of the first element matching a predicate. The first
 element is number one. *)
@@ -441,8 +428,7 @@ let isdigit = function
 let toint x = int_of_float x
 
 (* Invert a predicate. *)
-let notpred f =
-  function e -> not (f e)
+let notpred = Fun.negate
 
 (* Prefix equality *)
 let eq = ( = )
@@ -463,14 +449,10 @@ let rec pow i x =
 (* Dictionaries implemented as association lists *)
 
 (* Look something up in a dictionary. *)
-let rec lookup k' = function
-  | [] -> None
-  | (k, v)::t -> if k = k' then Some v else lookup k' t
+let lookup = List.assoc_opt
 
 (* Same, but no [option] type. *)
-let rec lookup_failnull k' = function
-  | [] -> dpr "e"; raise Not_found
-  | (k, v)::t -> if k = k' then v else lookup_failnull k' t
+let lookup_failnull = List.assoc
 
 (* Add something to a dictionary, replacing it if it's already there. *)
 let add k' v d =
@@ -565,14 +547,7 @@ let setify_preserving_order l =
       (fun x -> if Hashtbl.mem seen x then false else (Hashtbl.add seen x (); true))
       l
 
-let rec sorted_setify prev = function
-   [] -> rev prev
- | [x] -> rev (x::prev)
- | a::b::t when a = b -> sorted_setify prev (b::t)
- | h::t -> sorted_setify (h::prev) t
-
-let setify l =
-  sorted_setify [] (List.sort compare l)
+let setify l = List.sort_uniq compare l
 
 let setify_large l =
   let h = Hashtbl.create (length l) in
@@ -704,14 +679,7 @@ let rec pair_reduce f = function
 error. *)
 let keep = List.filter
 
-let rec lose_inner prev p = function
-  | [] -> rev prev
-  | h::t ->
-    if p h
-      then lose_inner prev p t
-      else lose_inner (h::prev) p t
-
-let lose p = lose_inner [] p
+let lose p = List.filter (Fun.negate p)
 
 (* Make a list of length [n] with each element equal to [x]. *)
 let many x n =
@@ -903,9 +871,9 @@ let replace_number n e l =
   replace_number_inner [] n e l
 
 (* Simple list utilities. *)
-let isnull = function [] -> true | _ -> false
+let isnull = List.is_empty
 
-let notnull = function [] -> false | _ -> true
+let notnull l = not (List.is_empty l)
 
 (* Find the last element of a list. *)
 let rec last = function
@@ -1045,8 +1013,7 @@ let log2of t =
     log2of_i t 1
 
 (* Integer compare function --- saves the cost of polymorphic comparisons. *)
-let compare_i (a : int) b =
-  if a < b then -1 else if a > b then 1 else 0
+let compare_i = Int.compare
 
 (* Reverse comparison *)
 let rev_compare a b =
@@ -1094,50 +1061,33 @@ let ( |&| ) a b =
   (a || b) && not (a && b)
 
 (* The identity function. *)
-let ident x = x
+let ident = Fun.id
 
 (* An array analog of [List.iter2].*)
-let array_iter2 f a b =
-  if Array.length a = Array.length b then
-    if Array.length a = 0 then () else
-      for x = 0 to (Array.length a) - 1 do
-        f (Array.get a x) (Array.get b x)
-      done
-  else
-    raise (Invalid_argument "Pdfutil.array_iter2")
-   
-let array_map2 f a b =
-  if Array.length a = Array.length b then
-    Array.init (Array.length a) (function i -> f a.(i) b.(i))
-  else
-    raise (Invalid_argument "Pdfutil.array_map2")
+let array_iter2 = Array.iter2
+
+let array_map2 = Array.map2
  
 (* Some simple functions for working with the [option] type. *)
-let some = function None -> false | _ -> true
+let some = Option.is_some
 
-let none = function None -> true | _ -> false
+let none = Option.is_none
 
 let unopt = function
   | Some x -> x
   | None -> failwith "unopt"
 
-let rec losenones prev = function
-  | [] -> rev prev
-  | None::t -> losenones prev t
-  | Some h::t -> losenones (h::prev) t 
+let losenones l = List.filter_map Fun.id l
 
-let losenones l = losenones [] l
-
-let option_map f l =
-  losenones (map f l)
+let option_map = List.filter_map
 
 let option_map2 f a b =
   losenones (map2 f a b)
 
 (* Integer-specialised minimum and maximum functions for speed, overriding
 Stdlib.min and Stdlib.max. *)
-let min (a : int) b = if a < b then a else b
-let max (a : int) b = if a > b then a else b
+let min = Int.min
+let max = Int.max
 
 (* Floating point ones. *)
 let fmin (a : float) b = if a < b then a else b
@@ -1195,19 +1145,11 @@ let never _ = false
 let null_hash () =
   Hashtbl.create 0
 
-let tryfind table k =
-  try
-    Some (Hashtbl.find table k)
-  with
-    Not_found -> None
+let tryfind = Hashtbl.find_opt
 
 (* Extract all (key, value) pairs from a hash table. *)
 let list_of_hashtbl t =
-  let contents = ref [] in
-    Hashtbl.iter
-      (fun k v -> contents =| (k, v))
-      t;
-  !contents
+  Hashtbl.fold (fun k v l -> (k, v)::l) t []
 
 (* Build a hashtable from a dictionary *)
 let hashtable_of_dictionary pairs =
@@ -1295,27 +1237,12 @@ let memoize f =
       | None -> result := Some (f ()); unopt !result
 
 let contents_of_file filename =
-  let ch = open_in_bin filename in
-    try
-      let s = really_input_string ch (in_channel_length ch) in
-        close_in ch;
-        s
-    with
-      e -> close_in ch; raise e
+  In_channel.with_open_bin filename In_channel.input_all
 
 let contents_to_file ~filename str =
-  let fh = open_out_bin filename in
-    output_string fh str;
-    close_out fh
+  Out_channel.with_open_bin filename (fun ch -> Out_channel.output_string ch str)
 
-let starts_with prefix s =
-  let len_s = String.length s
-  and len_pre = String.length prefix in
-  let rec aux i =
-    if i = len_pre then true
-    else if String.get s i <> String.get prefix i then false
-    else aux (i + 1)
-  in len_s >= len_pre && aux 0
+let starts_with prefix s = String.starts_with ~prefix s
 
 (* Parallelism *)
 let max_domains = ref (max 1 (Domain.recommended_domain_count ()))

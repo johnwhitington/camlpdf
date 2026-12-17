@@ -1,8 +1,8 @@
 # Build the camlpdf library as byte code and, if available, native code
 PDFMODS = pdfe pdfutil pdfio pdftransform pdfunits pdfpaper \
-  pdfcryptprimitives pdf pdfcrypt pdfflate pdfcodec pdfwrite pdfgenlex \
+  pdfcryptprimitives pdf pdfflate pdfcodec pdfglyphlist pdfcrypt pdfwrite pdfgenlex \
   pdfread pdfjpeg pdfops pdfdest pdfmarks pdfpagelabels pdftree pdfst pdfpage \
-  pdfannot pdffun pdfspace pdfimage pdfafm pdfafmdata pdfglyphlist pdfcmapdata \
+  pdfannot pdffun pdfspace pdfimage pdfafm pdfafmdata pdfcmapdata \
   pdfcmap pdftext pdfstandard14 pdfdate pdfocg pdfmerge pdflinearize
 
 SOURCES = flatestubs.c rijndael-alg-fst.c stubs-aes.c sha2.c stubs-sha2.c stubs-random.c \
@@ -12,8 +12,8 @@ RESULT = camlpdf
 
 CFLAGS = -g
 OCAMLFLAGS = -bin-annot
-OCAMLNCFLAGS = -g -safe-string
-OCAMLBCFLAGS = -g -safe-string
+OCAMLNCFLAGS = -g
+OCAMLBCFLAGS = -g
 OCAMLLDFLAGS = -g
 
 TARGETS := byte-code-library htdoc

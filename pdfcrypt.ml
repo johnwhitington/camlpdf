@@ -4,6 +4,34 @@ open Pdfio
 
 let crypt_debug = ref false
 
+(* Passwords are given to us in UTF-8. For revisions 2, 3 and 4 the standard
+requires them to be in PDFDocEncoding (ISO 32000-2, 7.6.4.3.2, Algorithm 2), so
+we convert them. None is returned for a password which is not UTF-8 or has a
+character PDFDocEncoding cannot represent. Only passwords given by the caller
+are converted: a user password recovered from /O with the owner password is
+already in the right form. *)
+let pdfdoc_of_password pw =
+  let b = Buffer.create (String.length pw) in
+  let rec go i =
+    if i >= String.length pw then Some (Buffer.contents b) else
+      let d = String.get_utf_8_uchar pw i in
+        if not (Uchar.utf_decode_is_valid d) then None else
+          match Pdfglyphlist.pdfdocencoding_of_codepoint (Uchar.to_int (Uchar.utf_decode_uchar d)) with
+          | None -> None
+          | Some byte -> Buffer.add_char b (Char.chr byte); go (i + Uchar.utf_decode_length d)
+  in
+    go 0
+
+(* For encryption, where a password which cannot be converted is an error. *)
+let pdfdoc_of_password_exn pw =
+  match pdfdoc_of_password pw with
+  | Some pw -> pw
+  | None ->
+      raise
+        (Pdf.PDFError
+          "Password is not UTF-8, or has characters which cannot be used with \
+           this encryption method. Use AES256 encryption instead.")
+
 (* Find a key, given a password, O entry, P entry, id entry, and key length in
 bits. *)
 let paddings =
@@ -783,8 +811,9 @@ let p_of_perms key perms =
               (lor32 (lsl32 (i32ofi ints.(0)) 0) (lsl32 (i32ofi ints.(1)) 8))
               (lor32 (lsl32 (i32ofi ints.(2)) 16) (lsl32 (i32ofi ints.(3)) 24)))
 
-(* Main function for decryption. *)
-let decrypt_pdf ?keyfromowner user_pw pdf =
+(* Main function for decryption. With [encode], the user password is the
+caller's, and is converted to PDFDocEncoding for revisions 2 to 4. *)
+let decrypt_pdf_inner ?keyfromowner ~encode user_pw pdf =
   match Pdf.lookup_direct pdf "/Encrypt" pdf.Pdf.trailerdict with
   | None -> Some pdf, []
   | Some encrypt_dict ->
@@ -830,10 +859,20 @@ let decrypt_pdf ?keyfromowner user_pw pdf =
                 Pdf.encrypt_metadata = encrypt_metadata;
                 Pdf.perms = perms};
            if !crypt_debug then Pdfe.log "decrypt_pdf: ready to call process_cryption\n";
-           (process_cryption
-             (not encrypt_metadata) false pdf crypt_type user_pw r u o p id
-             keylength file_encryption_key,
-            banlist_of_p p)
+           let user_pw =
+             if r = 5 || r = 6 || not encode then Some user_pw else pdfdoc_of_password user_pw
+           in
+             (begin match user_pw with
+              | None -> None
+              | Some user_pw ->
+                  process_cryption
+                    (not encrypt_metadata) false pdf crypt_type user_pw r u o p id
+                    keylength file_encryption_key
+              end,
+              banlist_of_p p)
+
+let decrypt_pdf ?keyfromowner user_pw pdf =
+  decrypt_pdf_inner ?keyfromowner ~encode:true user_pw pdf
 
 (* Calculate the owner keys from the padded owner password (as calculated by
 pad_password), to be tried in order. For revision 3 or later, Algorithm 3
@@ -935,9 +974,12 @@ let decrypt_single_stream user_pw owner_pw pdf obj gen stream =
            | _ ->
          if owner_pw <> None then
            (* Decode with owner password *)
-           let owner_pw_string = unopt owner_pw in
-             (* Authenticate the owner password and calculate the key *)
-             match user_password_from_owner owner_pw_string r u o p id keylength with
+           (* Authenticate the owner password and calculate the key *)
+           match
+             match pdfdoc_of_password (unopt owner_pw) with
+             | None -> None
+             | Some owner_pw_string -> user_password_from_owner owner_pw_string r u o p id keylength
+           with
              | Some user_pw when authenticate_user no_encrypt_metadata user_pw r u o p id keylength ->
                  let key = find_key no_encrypt_metadata user_pw r o p id keylength in
                    decrypt_stream crypt_type pdf no_encrypt_metadata false obj gen key keylength r None stream
@@ -945,11 +987,11 @@ let decrypt_single_stream user_pw owner_pw pdf obj gen stream =
                  raise (Pdf.PDFError "Encryption: Bad or not supplied owner password when decrypting single stream")
          else
            (* We're using user password. If none, assume it's blank *)
-           let user_pw_string = match user_pw with None -> "" | Some x -> x in
-             if authenticate_user no_encrypt_metadata user_pw_string r u o p id keylength then
+           match pdfdoc_of_password (match user_pw with None -> "" | Some x -> x) with
+           | Some user_pw_string when authenticate_user no_encrypt_metadata user_pw_string r u o p id keylength ->
                let key = find_key no_encrypt_metadata user_pw_string r o p id keylength in
                  decrypt_stream crypt_type pdf no_encrypt_metadata false obj gen key keylength r None stream
-             else
+           | _ ->
                raise (Pdf.PDFError "Encryption: Bad or not supplied password when decrypting single stream")
 
 let key_or_user_password_from_owner ?encryption_values owner_pw pdf =
@@ -978,9 +1020,12 @@ let key_or_user_password_from_owner ?encryption_values owner_pw pdf =
           else
              None
         else
-          match user_password_from_owner owner_pw r u o p id keylength with
-          | Some user_pw -> Some ("", user_pw)
+          match pdfdoc_of_password owner_pw with
           | None -> None
+          | Some owner_pw ->
+              match user_password_from_owner owner_pw r u o p id keylength with
+              | Some user_pw -> Some ("", user_pw)
+              | None -> None
 
 (* Decrypt with the owner password. *)
 let decrypt_pdf_owner owner_pw pdf =
@@ -990,7 +1035,7 @@ let decrypt_pdf_owner owner_pw pdf =
   | _ ->
     match key_or_user_password_from_owner owner_pw pdf with
       None -> None
-    | Some (key, user_pw) -> fst (decrypt_pdf user_pw ~keyfromowner:key pdf)
+    | Some (key, user_pw) -> fst (decrypt_pdf_inner ~encode:false user_pw ~keyfromowner:key pdf)
 
 (* Make an owner password *)
 let mk_owner r owner_pw user_pw keylength =
@@ -1063,6 +1108,8 @@ let encrypt_pdf_40bit_inner owner user p user_pw id pdf =
     | None -> raise (Pdf.PDFError "Encryption 40 failed")
 
 let encrypt_pdf_40bit user_pw owner_pw banlist pdf =
+  let user_pw = pdfdoc_of_password_exn user_pw
+  and owner_pw = pdfdoc_of_password_exn owner_pw in
   let p = p_of_banlist banlist
   in let owner = mk_owner 2 owner_pw user_pw 40
   in let id, pdf = get_or_add_id pdf in
@@ -1125,6 +1172,8 @@ let encrypt_pdf_128bit_inner_r4 owner user p user_pw id pdf encrypt_metadata =
     | None -> raise (Pdf.PDFError "Encryption 128 r4 failed")
 
 let encrypt_pdf_128bit user_pw owner_pw banlist pdf =
+  let user_pw = pdfdoc_of_password_exn user_pw
+  and owner_pw = pdfdoc_of_password_exn owner_pw in
   let p = p_of_banlist banlist
   in let owner = mk_owner 3 owner_pw user_pw 128
   in let id, pdf = get_or_add_id pdf in
@@ -1165,6 +1214,8 @@ let encrypt_pdf_AES_inner owner user p user_pw id encrypt_metadata pdf =
     | None -> raise (Pdf.PDFError "Encryption AES failed")
 
 let encrypt_pdf_AES encrypt_metadata user_pw owner_pw banlist pdf =
+  let user_pw = pdfdoc_of_password_exn user_pw
+  and owner_pw = pdfdoc_of_password_exn owner_pw in
   let p = p_of_banlist banlist
   in let owner = mk_owner 4 owner_pw user_pw 128
   in let id, pdf = get_or_add_id pdf in
@@ -1326,17 +1377,20 @@ let recrypt_pdf_user pdf pw =
             encrypt_pdf_AES256_inner
               iso encrypt_metadata o u p perms oe ue id
               (string_of_bytes key) pdf
-    | Pdfcryptprimitives.AESV2 ->
-        encrypt_pdf_AES_inner o u p pw id encrypt_metadata pdf
-    | Pdfcryptprimitives.ARC4 (k, 3) when k >= 40 && k < 128 && k mod 8 = 0 ->
-        encrypt_pdf_rc4_r3_inner k o u p pw id pdf
-    | Pdfcryptprimitives.ARC4 (40, _) ->
-        encrypt_pdf_40bit_inner o u p pw id pdf
-    | Pdfcryptprimitives.ARC4 (128, 4) ->
-        encrypt_pdf_128bit_inner_r4 o u p pw id pdf encrypt_metadata
-    | Pdfcryptprimitives.ARC4 (128, _) ->
-        encrypt_pdf_128bit_inner o u p pw id pdf
-    | _ -> raise (Pdf.PDFError "recrypt_pdf: bad encryption")
+    | _ ->
+      let pw = pdfdoc_of_password_exn pw in
+      match crypt_type with
+      | Pdfcryptprimitives.AESV2 ->
+          encrypt_pdf_AES_inner o u p pw id encrypt_metadata pdf
+      | Pdfcryptprimitives.ARC4 (k, 3) when k >= 40 && k < 128 && k mod 8 = 0 ->
+          encrypt_pdf_rc4_r3_inner k o u p pw id pdf
+      | Pdfcryptprimitives.ARC4 (40, _) ->
+          encrypt_pdf_40bit_inner o u p pw id pdf
+      | Pdfcryptprimitives.ARC4 (128, 4) ->
+          encrypt_pdf_128bit_inner_r4 o u p pw id pdf encrypt_metadata
+      | Pdfcryptprimitives.ARC4 (128, _) ->
+          encrypt_pdf_128bit_inner o u p pw id pdf
+      | _ -> raise (Pdf.PDFError "recrypt_pdf: bad encryption")
 
 (* recrypt_pdf_owner  password re-encrypts a PDF document which was decrypted with
 the user or owner password given using that same owner password *)
@@ -1428,7 +1482,9 @@ let encrypt_object pw pdf objnum obj =
         int_array_of_string fek, Some fek
     else
       let user_pw =
-        if authenticate_user no_encrypt_metadata pw r u o p id keylength then pw else
+        match pdfdoc_of_password pw with
+        | Some pw' when authenticate_user no_encrypt_metadata pw' r u o p id keylength -> pw'
+        | _ ->
           match key_or_user_password_from_owner pw pdf with
           | Some (_, upw) when authenticate_user no_encrypt_metadata upw r u o p id keylength -> upw
           | _ -> bad ()
