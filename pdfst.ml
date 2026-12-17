@@ -20,11 +20,84 @@ open Pdfutil
 (* Recursion between modules *)
 let endpage = ref (fun _ -> 0)
 
+(* What trim_structure_tree needs to know about a PDF which does not depend upon
+   the range. It may be calculated once, from a PDF which is then copied many
+   times, the trimming being done on each copy (as when splitting).
+   [pg]: each object with an indirect /Pg, and the object number of its page.
+   [parents]: the objects whose /K refers to each object.
+   [children]: for each object referred to from a /K, whether it exists, and its
+   /Pg and /Obj if they are indirect. These are what [survives] below looks at.
+   [direct]: for each direct /MCR or /OBJR dictionary in a /K, the object number
+   of the structure element whose /K it is in, and its /Pg and /Obj.
+   [annot_page]: the page on which each annotation appears (from the pages'
+   /Annots), so that an object reference to an annotation on a page being
+   removed can be found even when it has no /Pg. *)
+type trim_info =
+  {pg : (int * int) list;
+   parents : (int, int) Hashtbl.t;
+   children : (int * bool * int option * int option) list;
+   direct : (int * int option * int option) list;
+   annot_page : (int, int) Hashtbl.t}
+
+let trim_structure_tree_prepare pdf =
+  let pg = ref [] in
+  let parents = Hashtbl.create 1024 in
+  let direct = ref [] in
+  let note_direct n d =
+    direct := (n, Pdf.indirect_number pdf "/Pg" d, Pdf.indirect_number pdf "/Obj" d)::!direct
+  in
+    Pdf.objiter
+      (fun n o ->
+         match Pdf.direct pdf o with
+         | Pdf.Dictionary d ->
+             begin match List.assoc_opt "/Pg" d with
+             | Some (Pdf.Indirect i) -> pg := (n, i)::!pg
+             | _ -> ()
+             end;
+             begin match List.assoc_opt "/K" d with
+             | Some (Pdf.Indirect i) -> Hashtbl.add parents i n
+             | Some (Pdf.Dictionary _ as k) -> note_direct n k
+             | Some (Pdf.Array objs) ->
+                 iter
+                   (function
+                    | Pdf.Indirect i -> Hashtbl.add parents i n
+                    | Pdf.Dictionary _ as k -> note_direct n k
+                    | _ -> ())
+                   objs
+             | _ -> ()
+             end
+         | _ -> ())
+      pdf;
+    let annot_page = Hashtbl.create 1024 in
+      iter
+        (fun p ->
+           match Pdf.lookup_direct pdf "/Annots" (Pdf.lookup_obj pdf p) with
+           | Some (Pdf.Array annots) ->
+               iter (function Pdf.Indirect a -> Hashtbl.replace annot_page a p | _ -> ()) annots
+           | _ -> ())
+        (Pdf.page_reference_numbers pdf);
+    let children = Hashtbl.create 1024 in
+      Hashtbl.iter (fun i _ -> Hashtbl.replace children i ()) parents;
+      {pg = !pg;
+       parents;
+       children =
+         Hashtbl.fold
+           (fun i () a ->
+              (i,
+               Pdf.lookup_obj pdf i <> Pdf.Null,
+               Pdf.indirect_number pdf "/Pg" (Pdf.Indirect i),
+               Pdf.indirect_number pdf "/Obj" (Pdf.Indirect i))::a)
+           children [];
+       direct = !direct;
+       annot_page}
+
 (* Remove any structure tree node (and therefore its children) which has a page
    number pointing to a page not to be included in the output. This should be a
    reasonable first approximation to the required behaviour. Pdfpage.pdf_of_pages
-   immediately after making the copied PDF. *)
-let trim_structure_tree pdf range =
+   immediately after making the copied PDF. If [info] is given, it must have
+   been calculated from this PDF, or from one of which this is an unaltered
+   copy. *)
+let trim_structure_tree ?info pdf range =
   let page_objnums_to_remove =
     (* Same result and order as
        [map (fun x -> List.nth objnums (x - 1)) (setminus (ilist 1 (!endpage pdf)) range)]
@@ -42,34 +115,53 @@ let trim_structure_tree pdf range =
       !r
   in
     if page_objnums_to_remove = [] then () else
+    let info = match info with Some i -> i | None -> trim_structure_tree_prepare pdf in
     let to_remove = hashset_of_list page_objnums_to_remove in
     (* Calculate initial deletions - any object with /Pg not in range. *)
     let del = ref [] in
-      Pdf.objiter 
-        (fun n o ->
-           match Pdf.direct pdf o with
-           | Pdf.Dictionary d ->
-               begin match List.assoc_opt "/Pg" d with
-               | Some (Pdf.Indirect i) ->
-                   if Hashtbl.mem to_remove i then del := n::!del
-               | _ -> ()
-               end
-           | _ -> ())
-        pdf;
+      iter (fun (n, i) -> if Hashtbl.mem to_remove i then del := n::!del) info.pg;
       (* Any /K referencing these deleted objects is modifed to no longer reference it. *)
       let replaceobjs = ref [] in
+      (* An object's fate depends only upon the objects in its /K, so on each
+         pass we need only look at the parents (from info.parents) of objects
+         which will not survive. On the first pass, these are the objects just
+         deleted, and those which fail [survives] for other reasons: they do not
+         exist, or have a /Pg or /Obj which is a page to be removed. After that,
+         the only change which matters is deletion, so they are just the objects
+         deleted at the top of that pass. /K only ever shrinks, so
+         info.parents, though it may become out of date, never misses a parent. *)
+      (* An /Obj which is a page to be removed, or an annotation on one. *)
+      let removed_obj i =
+        Hashtbl.mem to_remove i ||
+        match Hashtbl.find_opt info.annot_page i with
+        | Some p -> Hashtbl.mem to_remove p
+        | None -> false
+      in
+      let removed = function Some p -> Hashtbl.mem to_remove p | None -> false in
+      let removed_o = function Some i -> removed_obj i | None -> false in
+      let failing =
+        ref
+          (option_map
+            (fun (i, exists, pg, obj) ->
+                 if not exists || removed pg || removed_o obj then Some i else None)
+            info.children)
+      in
+      (* Structure elements with a direct /MCR or /OBJR which will not survive. *)
+      let failing_direct =
+        ref (option_map (fun (n, pg, obj) -> if removed pg || removed_o obj then Some n else None) info.direct)
+      in
       while !del <> [] || !replaceobjs <> [] do
         (*Printf.printf "Top of loop. %i to remove, %i to replace\n" (length (setify_large !del)) (length (setify_large !replaceobjs));
         iter (fun x -> Printf.printf "Removing %s\n" (Pdfwrite.string_of_pdf (Pdf.lookup_obj pdf x))) (setify_large !del);*)
-        iter (Pdf.removeobj pdf) (setify_large !del);
+        let deleted = setify_large !del in
+        iter (Pdf.removeobj pdf) deleted;
         del := [];
         (*iter
           (fun (x, y) -> Printf.printf "Replacing %s with\n   %s\n" x y)
           (map (fun (n, r) -> (Pdfwrite.string_of_pdf (Pdf.lookup_obj pdf n), Pdfwrite.string_of_pdf r)) (setify_large !replaceobjs));*)
         iter (Pdf.addobj_given_num pdf) (setify_large !replaceobjs);
         replaceobjs := [];
-        Pdf.objiter
-          (fun n o ->
+        let process_object n o =
              let process objs = 
                let survives = function
                  | Pdf.Indirect i ->
@@ -77,9 +169,18 @@ let trim_structure_tree pdf range =
                      Pdf.lookup_obj pdf i <> Pdf.Null  &&
                      (* b) not be an object reference dictionary or marked content reference dictionary referencing a /Pg which is to be deleted *)
                      (* c) not be an object reference dictionary with a /Obj which is a deleted page *)
+                     (* d) not be an object reference dictionary with a /Obj which is an annotation on a deleted page *)
                      begin match Pdf.indirect_number pdf "/Pg" (Pdf.Indirect i), Pdf.indirect_number pdf "/Obj" (Pdf.Indirect i) with
                      | Some i, _ when Hashtbl.mem to_remove i -> false
-                     | _, Some i when Hashtbl.mem to_remove i -> false
+                     | _, Some i when removed_obj i -> false
+                     | _ -> true
+                     end
+                 | Pdf.Dictionary _ as dict ->
+                     (* A direct marked content reference or object reference
+                        dictionary: as b), c) and d) above. *)
+                     begin match Pdf.indirect_number pdf "/Pg" dict, Pdf.indirect_number pdf "/Obj" dict with
+                     | Some i, _ when Hashtbl.mem to_remove i -> false
+                     | _, Some i when removed_obj i -> false
                      | _ -> true
                      end
                  | _ -> true
@@ -106,12 +207,45 @@ let trim_structure_tree pdf range =
                    begin match List.assoc_opt "/K" d with
                    | Some (Pdf.Integer _) -> ()
                    | Some (Pdf.Indirect i) -> process_indirect d [Pdf.Indirect i]
+                   | Some (Pdf.Dictionary _ as k) -> process_indirect d [k]
                    | Some (Pdf.Array objs) -> process_indirect d objs
                    | _ -> () (* /K can exist in transparency object, but is a boolean so ok. *)
                    end
-             | _ -> ())
-          pdf
-        done
+             | _ -> ()
+        in
+          let candidates = Hashtbl.create 256 in
+            iter
+              (fun i -> iter (fun p -> Hashtbl.replace candidates p ()) (Hashtbl.find_all info.parents i))
+              (deleted @ !failing);
+            iter (fun n -> Hashtbl.replace candidates n ()) !failing_direct;
+            failing := [];
+            failing_direct := [];
+            (* A candidate deleted on this pass is now Null, so is left alone. *)
+            Hashtbl.iter (fun n () -> process_object n (Pdf.lookup_obj pdf n)) candidates
+        done;
+        (* Remove entries from the /ParentTree and /IDTree which refer only to
+           deleted structure elements. Otherwise these trees, and anything
+           still reachable from them, are kept whole. A /ParentTree value is a
+           structure element (for an annotation or XObject's /StructParent) or
+           an array of them (for a page's /StructParents). *)
+        let live = function Pdf.Indirect i -> Pdf.lookup_obj pdf i <> Pdf.Null | _ -> false in
+        let trim_tree key isnum filter =
+          match Pdf.lookup_chain pdf pdf.Pdf.trailerdict ["/Root"; "/StructTreeRoot"; key] with
+          | None -> ()
+          | Some t ->
+              let entries = (if isnum then Pdftree.read_number_tree else Pdftree.read_name_tree) pdf t in
+              let entries' = filter entries in
+                if length entries' < length entries then
+                  Pdf.replace_chain pdf ["/Root"; "/StructTreeRoot"; key] (Pdftree.build_name_tree isnum pdf entries')
+        in
+          trim_tree "/ParentTree" true
+            (keep
+              (fun (_, v) ->
+                 match Pdf.direct pdf v with
+                 | Pdf.Array elts -> List.exists live elts
+                 | Pdf.Null -> false
+                 | _ -> true));
+          trim_tree "/IDTree" false (keep (fun (_, v) -> Pdf.direct pdf v <> Pdf.Null))
 
 (* Merge structure hierarchy / tagged PDF. Asterisked items will require
    further work when we find good examples.

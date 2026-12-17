@@ -1127,8 +1127,8 @@ let nullify_deleted_page_references pdf =
         end
 
 (* Remove any unreferenced objects. *)
-let remove_unreferenced pdf =
-  nullify_deleted_page_references pdf;
+let remove_unreferenced ?(nullify_deleted_pages = true) pdf =
+  if nullify_deleted_pages then nullify_deleted_page_references pdf;
   let found = ref (refset_empty ()) in
     referenced [] [] pdf found pdf.root (Parsed (lookup_obj pdf pdf.root));
     referenced [] [] pdf found 0 (Parsed pdf.trailerdict);

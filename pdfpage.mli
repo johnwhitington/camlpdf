@@ -85,6 +85,13 @@ so only those in the range are kept, and other ancillary structures. If
 [process_struct_tree] is true, the structure tree is trimmed. *)
 val pdf_of_pages : ?retain_numbering:bool -> ?process_struct_tree:bool -> Pdf.t -> int list -> Pdf.t
 
+(** [pdf_of_pages_prepare basepdf] returns a function which behaves as
+[pdf_of_pages basepdf] would, for any range, but reads the bookmarks, page labels
+and page tree of [basepdf] only once. Use it to make many PDFs from one
+[basepdf], for example when splitting. [basepdf] must not be altered between
+uses of the function. *)
+val pdf_of_pages_prepare : ?retain_numbering:bool -> ?process_struct_tree:bool -> Pdf.t -> int list -> Pdf.t
+
 (** {2 Miscellaneous} *)
 
 (** Make a PDF rectangle from a Paper.papersize. *)

@@ -1194,26 +1194,37 @@ let replace_inherit pdf objnumbers =
          replace_inherit objnum "/Resources")
     objnumbers
 
-let pdf_of_pages ?(retain_numbering = false) ?(process_struct_tree = false) basepdf range =
+(* Everything about basepdf which does not depend upon the range is calculated
+once, here, so that many PDFs may be made from one basepdf (for example, when
+splitting) without reading its bookmarks, page labels and page tree each time.
+The basepdf must not be altered between calls of the returned function. *)
+let pdf_of_pages_prepare ?(retain_numbering = false) ?(process_struct_tree = false) basepdf =
+  let has_page_labels = length (Pdfpagelabels.read basepdf) > 0 in
+  let refnums = Pdf.page_reference_numbers basepdf in
+  let fastrefnums = hashtable_of_dictionary (combine refnums (indx refnums)) in
+  let all_marks = Pdfmarks.read_bookmarks ~preserve_actions:true basepdf in
+  let all_marks_pagenums =
+    map (fun m -> pagenumber_of_target ~fastrefnums basepdf m.Pdfmarks.target) all_marks
+  in
+  let all_marks_array = Array.of_list all_marks in
+  let trim_info = if process_struct_tree then Some (Pdfst.trim_structure_tree_prepare basepdf) else None in
+  fun range ->
   if range = [] then raise (Pdf.PDFError "pdf_of_pages: cannot build PDF with no pages") else
   let page_labels =
-    if length (Pdfpagelabels.read basepdf) = 0 then [] else
+    if not has_page_labels then [] else
       if retain_numbering
         then Pdfpagelabels.merge_pagelabels [basepdf] [range]
         else []
   and marks =
-    let refnums = Pdf.page_reference_numbers basepdf in
-    let fastrefnums = hashtable_of_dictionary (combine refnums (indx refnums)) in
     let table = hashset_of_list range in
     let firstindex = ref ~-1 in
     let firstindexlevel = ref ~-1 in
     let index = ref ~-1 in
-    let marks = Pdfmarks.read_bookmarks ~preserve_actions:true basepdf in
     let r =
-      option_map
-        (function m ->
+      option_map2
+        (fun m pagenum ->
           index += 1;
-          if Hashtbl.mem table (pagenumber_of_target ~fastrefnums basepdf m.Pdfmarks.target) then
+          if Hashtbl.mem table pagenum then
             begin
               (*Printf.printf "Keeping index %i: %s\n" !index m.Pdfmarks.text;*)
               if !firstindex = -1 then
@@ -1225,15 +1236,14 @@ let pdf_of_pages ?(retain_numbering = false) ?(process_struct_tree = false) base
             end
           else
             None)
-        marks
+        all_marks all_marks_pagenums
     in
       (*Printf.printf "Index of first saved bookmark: %i, at level %i\n" !firstindex !firstindexlevel;*)
       (* Find the last bookmark at firstindexlevel - 1, firstindexlevel -2 .... 0 and add them as prefixes *) 
       firstindexlevel -= 1;
       let got = ref [] in
-      let marks = Array.of_list marks in
       for n = !firstindex downto 0 do
-        let mark = marks.(n) in
+        let mark = all_marks_array.(n) in
         (*Printf.printf "n = %i: %s\n" n mark.Pdfmarks.text;*)
         if !firstindexlevel > -1 then
           if mark.Pdfmarks.level = !firstindexlevel then
@@ -1247,7 +1257,7 @@ let pdf_of_pages ?(retain_numbering = false) ?(process_struct_tree = false) base
   in
     let pdf = Pdf.empty () in
       Pdf.objiter (fun k v -> ignore (Pdf.addobj_given_num pdf (k, v))) basepdf;
-      let page_numbers = Pdf.page_reference_numbers basepdf in
+      let page_numbers = refnums in
         let pdf =
           {pdf with
              Pdf.major = basepdf.Pdf.major;
@@ -1259,7 +1269,7 @@ let pdf_of_pages ?(retain_numbering = false) ?(process_struct_tree = false) base
         in
           (*Printf.eprintf "----BEFORE trim_structure_tree\n";
           Pdfwrite.debug_whole_pdf pdf; *)
-          if process_struct_tree then Pdfst.trim_structure_tree pdf range;
+          if process_struct_tree then Pdfst.trim_structure_tree ?info:trim_info pdf range;
           (*Printf.eprintf "----AFTER trim_structure_tree\n";
           Pdfwrite.debug_whole_pdf pdf; *)
           let existing_root_entries =
@@ -1288,7 +1298,13 @@ let pdf_of_pages ?(retain_numbering = false) ?(process_struct_tree = false) base
             (* 2. Kill the old page tree, excepting pages which will appear in the new
             PDF. It will link, via /Parent entries etc, to the new page tree. To do
             this, we remove all objects with /Type /Page or /Type /Pages. The other
-            places that null can appear, in destinations and so on, are ok, we think. *)
+            places that null can appear, in destinations and so on, are ok, we think.
+            Removing the pages which are not wanted is also what stops anything
+            which refers to them (annotations, destinations etc.) pulling them, and
+            everything they use, back into the output: such references are left
+            dangling, which is null. Callers may rely on this, for example by
+            removing unreferenced objects from the result with
+            ~nullify_deleted_pages:false. *)
             let objnumbers_set = hashset_of_list objnumbers in
             Pdf.objiter
               (fun i o ->
@@ -1315,6 +1331,9 @@ let pdf_of_pages ?(retain_numbering = false) ?(process_struct_tree = false) base
                     (* Because this is a new pass.... *)
                     begin try fixup_duplicate_annots pdf with e -> Printf.eprintf "warning: fixup_duplicate_annots %s\n" (Printexc.to_string e) end;
                     pdf
+
+let pdf_of_pages ?retain_numbering ?process_struct_tree basepdf range =
+  pdf_of_pages_prepare ?retain_numbering ?process_struct_tree basepdf range
 
 let prepend_operators pdf ops ?(fast=false) page =
   if fast then

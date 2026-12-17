@@ -250,8 +250,13 @@ val objselect : (pdfobject -> bool) -> t -> int list
 
 (** {2 Garbage collection} *)
 
-(** Garbage-collect a pdf document. *)
-val remove_unreferenced : t -> unit
+(** Garbage-collect a pdf document. First, any reference to a page object which
+    is not in the page tree is replaced by null, so that
+    such a page is not kept alive by references from elsewhere. Give
+    [~nullify_deleted_pages:false] to skip it when there can be no such pages,
+    for example in the output of [Pdfpage.pdf_of_pages], which has already
+    removed them. *)
+val remove_unreferenced : ?nullify_deleted_pages:bool -> t -> unit
 
 (** {2 Miscellaneous} *)
 
