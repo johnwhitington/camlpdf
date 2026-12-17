@@ -35,19 +35,42 @@ type objectdata =
   (* Not parsed yet. Needs to be read from an object, which may still be encrypted *)
   | ToParse
   (* (stream object number, index in stream) Not parsed yet. Will come from an object stream. *)
-  | ToParseFromObjectStream of (int, int list) Hashtbl.t * int * int * (int -> int list -> (int * (objectdata ref * int)) list)
+  | ToParseFromObjectStream of (int, int list) Hashtbl.t * int * int * (int -> int list -> (int * objectdata) list)
 
 type pdfobjmap_key = int
 
-type pdfobjmap = (pdfobjmap_key, objectdata ref * int) Hashtbl.t
-(** The object map maps object numbers [pdfobjmap_key] to a reference to the
-object data and the generation number *)
+(** The object map maps object numbers [pdfobjmap_key] to object data and a
+generation number. It is mutable. *)
+type pdfobjmap
 
 (** Make an empty object map *)
 val pdfobjmap_empty : unit -> pdfobjmap
 
-(** Find an object in the object map *)
-val pdfobjmap_find : pdfobjmap_key -> pdfobjmap -> objectdata ref * int
+(** Find an object's data in the object map. Raises [Not_found] if it is not
+there. *)
+val pdfobjmap_find : pdfobjmap_key -> pdfobjmap -> objectdata
+
+(** The same, returning [None] if it is not there. *)
+val pdfobjmap_find_opt : pdfobjmap_key -> pdfobjmap -> objectdata option
+
+(** Whether an object is in the object map. *)
+val pdfobjmap_mem : pdfobjmap_key -> pdfobjmap -> bool
+
+(** The generation number of an object in the object map. *)
+val pdfobjmap_gen : pdfobjmap_key -> pdfobjmap -> int
+
+(** [pdfobjmap_add key data gen map] adds an object with generation number
+[gen], replacing any object with the same number. *)
+val pdfobjmap_add : pdfobjmap_key -> objectdata -> int -> pdfobjmap -> unit
+
+(** Remove an object from the object map, if it is there. *)
+val pdfobjmap_remove : pdfobjmap_key -> pdfobjmap -> unit
+
+(** Iterate over the object map in order of object number. *)
+val pdfobjmap_iter : (pdfobjmap_key -> objectdata -> unit) -> pdfobjmap -> unit
+
+(** The number of objects in the object map. *)
+val pdfobjmap_length : pdfobjmap -> int
 
 (** Objects may be marked as Altered or Deleted to aid with incremental update. *)
 type event = Altered | Deleted
@@ -234,15 +257,17 @@ val unique_key : string -> pdfobject -> string
 
 (** {2 Iteration} *)
 
-(** Iterate over the objects in a document. The iterating function receives both
-object number and object from the object map. *)
+(** Iterate over the objects in a document, in order of object number. The
+iterating function receives both object number and object from the object
+map. *)
 val objiter : (int -> pdfobject -> unit) -> t -> unit
 
-(** The same, but in object number order. *)
+(** The same. (Once, [objiter] did not go in object number order.) *)
 val objiter_inorder : (int -> pdfobject -> unit) -> t -> unit
 
-(** Iterate over the objects in a document. The iterating function receives
-object number, generation number and object from the object map. *)
+(** Iterate over the objects in a document, in order of object number. The
+iterating function receives object number, generation number and object from
+the object map. *)
 val objiter_gen : (int -> int -> pdfobject -> unit) -> t -> unit
 
 (** Map over all pdf objects in a document. Does not include trailer dictionary. *)
@@ -325,9 +350,11 @@ val renumber_object_parsed : preserve_order:bool -> t -> (int, int) Hashtbl.t ->
 (** Fetch a stream, if necessary, and return its contents (with no processing). *)
 val bigarray_of_stream : pdfobject -> Pdfio.bytes
 
-(** Make an objects entry from a parser and a list of (number, object) pairs. *)
+(** Make an objects entry from a parser and a list of (number, (object data,
+generation number)) pairs. Where a number appears more than once, the last
+one is used. *)
 val objects_of_list :
-  (int -> pdfobject) option -> (int * (objectdata ref * int)) list -> pdfobjects
+  (int -> pdfobject) option -> (int * (objectdata * int)) list -> pdfobjects
 
 (** Calling [objects_referenced no_follow_entries no_follow_contains pdf
     pdfobject] finds the objects reachable from the given object. Dictionary

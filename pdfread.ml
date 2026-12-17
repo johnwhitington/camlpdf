@@ -224,13 +224,134 @@ let lex_number i =
              (i.seek_in pos; (getuntil_white_or_delimiter_string i)))
           (* [float_of_string] never fails. *)
 
-(* Lex a name. *)
-let b = Buffer.create 30
+(* Names repeat a great deal, so we keep one [Pdf.Name] object for each, whose
+   string serves for dictionary keys too, saving memory when many objects are
+   held. The lexer reads a name into [namebuf], hashes it with a simple loop,
+   and looks it up without making a string unless the name is new. The table is
+   open addressing, with the hash of each entry kept beside it. It starts small,
+   grows as needed, and is emptied when it holds [intern_max_entries] names. Long
+   names are not kept. *)
 
+let intern_max_entries = 2048
+let intern_max_length = 128
+
+let namebuf = ref (Bytes.create 64)
+let namelen = ref 0
+
+let name_add c =
+  if !namelen = Bytes.length !namebuf then
+    begin
+      let b' = Bytes.create (Bytes.length !namebuf * 2) in
+        Bytes.blit !namebuf 0 b' 0 !namelen;
+        namebuf := b'
+    end;
+  Bytes.set !namebuf !namelen c;
+  incr namelen
+
+(* FNV-1a with its 32-bit constants, which suit js_of_ocaml too. Only equality
+of hashes within one run matters, so overflow is harmless. *)
+let hash_bytes b len =
+  let h = ref 0x811c9dc5 in
+    for k = 0 to len - 1 do
+      h := (!h lxor Char.code (Bytes.get b k)) * 0x01000193
+    done;
+    !h land max_int
+
+let hash_string s =
+  let h = ref 0x811c9dc5 in
+    for k = 0 to String.length s - 1 do
+      h := (!h lxor Char.code (String.get s k)) * 0x01000193
+    done;
+    !h land max_int
+
+(* Slots hold [Pdf.Null] when empty, otherwise a [Pdf.Name]. *)
+let intern_slots = ref (Array.make 256 Pdf.Null)
+let intern_hashes = ref (Array.make 256 0)
+let intern_count = ref 0
+
+let intern_clear () =
+  Array.fill !intern_slots 0 (Array.length !intern_slots) Pdf.Null;
+  intern_count := 0
+
+(* The first empty slot from [k] on. *)
+let rec free_slot slots k =
+  match slots.(k) with
+  | Pdf.Null -> k
+  | _ -> free_slot slots ((k + 1) land (Array.length slots - 1))
+
+let intern_grow () =
+  let slots = !intern_slots and hashes = !intern_hashes in
+  let size = Array.length slots * 2 in
+  let slots' = Array.make size Pdf.Null and hashes' = Array.make size 0 in
+    Array.iteri
+      (fun k o ->
+         match o with
+         | Pdf.Null -> ()
+         | _ ->
+             let k' = free_slot slots' (hashes.(k) land (size - 1)) in
+               slots'.(k') <- o;
+               hashes'.(k') <- hashes.(k))
+      slots;
+    intern_slots := slots';
+    intern_hashes := hashes'
+
+(* Add a new name, keeping the table at most half full. *)
+let intern_add h o =
+  if !intern_count >= intern_max_entries then intern_clear ()
+  else if 2 * (!intern_count + 1) > Array.length !intern_slots then intern_grow ();
+  let slots = !intern_slots in
+  let k = free_slot slots (h land (Array.length slots - 1)) in
+    slots.(k) <- o;
+    (!intern_hashes).(k) <- h;
+    incr intern_count
+
+(* These lookups are top-level functions rather than local closures, so that
+they allocate nothing. *)
+let rec bytes_equal_string_from b len s k =
+  k = len || (Bytes.get b k = String.get s k && bytes_equal_string_from b len s (k + 1))
+
+let bytes_equal_string b len s =
+  String.length s = len && bytes_equal_string_from b len s 0
+
+let rec find_namebuf slots hashes b len h k =
+  match slots.(k) with
+  | Pdf.Name s as o when hashes.(k) = h && bytes_equal_string b len s -> o
+  | Pdf.Null ->
+      let o = Pdf.Name (Bytes.sub_string b 0 len) in
+        intern_add h o;
+        o
+  | _ -> find_namebuf slots hashes b len h ((k + 1) land (Array.length slots - 1))
+
+(* The name object for the name in [namebuf]. *)
+let intern_namebuf () =
+  let b = !namebuf and len = !namelen in
+    if len > intern_max_length then Pdf.Name (Bytes.sub_string b 0 len) else
+      let h = hash_bytes b len in
+      let slots = !intern_slots in
+        find_namebuf slots !intern_hashes b len h (h land (Array.length slots - 1))
+
+let rec find_name slots hashes n h k =
+  match slots.(k) with
+  | Pdf.Name s as o when s == n || (hashes.(k) = h && String.equal s n) -> o
+  | Pdf.Null ->
+      let o = Pdf.Name n in
+        intern_add h o;
+        o
+  | _ -> find_name slots hashes n h ((k + 1) land (Array.length slots - 1))
+
+(* The name object for a name string. When the string came from the table, as
+names from [lex_name] do, it is found by physical equality. *)
+let intern_name_object n =
+  if String.length n > intern_max_length then Pdf.Name n else
+    let h = hash_string n in
+    let slots = !intern_slots in
+      find_name slots !intern_hashes n h (h land (Array.length slots - 1))
+
+(* Lex a name. *)
 let lex_name i =
-  Buffer.clear b;
+  namelen := 0;
   nudge i;
-  Buffer.add_char b '/';
+  name_add '/';
   let fini = ref false in
     while not !fini do
       match i.input_byte () with
@@ -254,16 +375,18 @@ let lex_name i =
                 let h = if a = Pdfio.no_more then -1 else hexval a in
                 let l = if a2 = Pdfio.no_more then -1 else hexval a2 in
                   if h >= 0 && l >= 0 then
-                    Buffer.add_char b (Char.unsafe_chr (h * 16 + l))
+                    name_add (Char.unsafe_chr (h * 16 + l))
                   else
                     begin
                       i.seek_in pos;
-                      Buffer.add_char b '#'
+                      name_add '#'
                     end
               end
-            else Buffer.add_char b c
+            else name_add c
     done;
-    LexName (Buffer.contents b)
+    match intern_namebuf () with
+    | Pdf.Name s -> LexName s
+    | _ -> assert false
 
 (* Lex a comment. We throw away everything from here until a new line. In the
 case of a CRLF, only the CR is consumed, but the LF will be consumed before the
@@ -820,16 +943,6 @@ type partial_parse_element =
   | Lexeme of Pdfgenlex.t
   | Parsed of Pdf.pdfobject
 
-(*let print_parseme = function
-  | Parsed p ->
-      flprint "PARSED:";
-      print_string (Pdfwrite.string_of_pdf p);
-      flprint "\n"
-  | Lexeme l ->
-      flprint "LEXEME:";
-      print_lexeme l;
-      flprint "\n"*)
-
 (* Parsing. This is a single pass over the lexemes, building objects as it
 goes. *)
 
@@ -838,13 +951,32 @@ let is_atom = function
   | LexNull | LexBool _ | LexInt _ | LexReal _ | LexString _ | LexName _ -> true
   | _ -> false
 
+(* Small integers are very common (zeros, glyph widths, flags), so we share one
+object for each of -1 to 1023, which covers more than nine in ten integers in
+typical files. *)
+let small_integer_min = -1
+let small_integer_max = 1023
+
+(* [Pdf.Null] where not made yet. *)
+let small_integers =
+  Array.make (small_integer_max - small_integer_min + 1) Pdf.Null
+
+let mk_integer i =
+  if i >= small_integer_min && i <= small_integer_max then
+    let k = i - small_integer_min in
+      match small_integers.(k) with
+      | Pdf.Null -> let o = Pdf.Integer i in small_integers.(k) <- o; o
+      | o -> o
+  else
+    Pdf.Integer i
+
 let atom = function
   | LexNull -> Pdf.Null
   | LexBool b -> Pdf.Boolean b
-  | LexInt i -> Pdf.Integer i
+  | LexInt i -> mk_integer i
   | LexReal f -> Pdf.Real f
   | LexString s -> Pdf.String s
-  | LexName n -> Pdf.Name n
+  | LexName n -> intern_name_object n
   | _ -> raise (Pdf.PDFError "atom")
 
 (* Parse the contents of a dictionary, its "<<" already read. [objs] is the
@@ -1031,9 +1163,7 @@ let lex_stream_object
                                    (lex_object i xrefs parse opt)
                                in
                                  let obj =
-                                   (ref
-                                     (Pdf.ParsedAlreadyDecrypted
-                                       (snd (parse lexemes))), 0)
+                                   Pdf.ParsedAlreadyDecrypted (snd (parse lexemes))
                                  in
                                    objects =| (objnum, obj)
                            end;
@@ -1434,7 +1564,7 @@ let read_pdf ?revision user_pw owner_pw opt i =
             (fun n x ->
                match x with
                | XRefPlain (offset, gen) ->
-                   objpairs =| (n, (ref Pdf.ToParse, gen))
+                   objpairs =| (n, (Pdf.ToParse, gen))
                | _ -> ())
             xrefs;
             (* 2. Build the object map *) 
@@ -1637,10 +1767,10 @@ let read_pdf ?revision user_pw owner_pw opt i =
                   map
                     (fun o ->
                        let num, parsed = Hashtbl.find read o in
-                         num, (ref (Pdf.Parsed parsed), getgen o))
+                         num, (Pdf.Parsed parsed, getgen o))
                     !objnumbers
               else
-                map (fun o -> o, (ref Pdf.ToParse, getgen o)) !objnumbers
+                map (fun o -> o, (Pdf.ToParse, getgen o)) !objnumbers
           in
           if !read_debug then (Pdfe.log (Printf.sprintf "Reading stream objects\n"));
           let objects_stream =
@@ -1704,7 +1834,8 @@ let read_pdf ?revision user_pw owner_pw opt i =
                                 Hashtbl.find read s)
                              inputs_to_lex_stream_object
                      in
-                       flatten outputs_from_lex_stream_object
+                       (* Objects in object streams have generation number zero. *)
+                       map (fun (n, d) -> (n, (d, 0))) (flatten outputs_from_lex_stream_object)
                end
              else
                let partial =
@@ -1737,9 +1868,8 @@ let read_pdf ?revision user_pw owner_pw opt i =
                      map
                        (function (n, s, i) ->
                          (n,
-                           (ref
-                             (Pdf.ToParseFromObjectStream
-                               (themap, s, i, readstream)), 0)))
+                           (Pdf.ToParseFromObjectStream
+                             (themap, s, i, readstream), 0)))
                        streamones
          in
           if !read_debug then
@@ -1954,7 +2084,7 @@ let read_malformed_pdf upw opw i =
     i.Pdfio.seek_in 0;
     let objects =
       map
-        (function (objnum, obj) -> (objnum, (ref (Pdf.Parsed obj), 0)))
+        (function (objnum, obj) -> (objnum, (Pdf.Parsed obj, 0)))
         (read_malformed_pdf_objects i)
     in
       Pdfe.log (Printf.sprintf "Read %i objects\n" (length objects));
@@ -1969,7 +2099,7 @@ let read_malformed_pdf upw opw i =
               match lookup "/Root" td with
               | Some (Pdf.Indirect i) ->
                   begin match lookup i objects with
-                  | Some (({contents = Pdf.Parsed (Pdf.Dictionary _)}, _)) ->
+                  | Some ((Pdf.Parsed (Pdf.Dictionary _), _)) ->
                       trailerdict := td;
                       root := i
                   | _ -> () 

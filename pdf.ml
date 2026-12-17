@@ -112,31 +112,109 @@ type objectdata =
   | ToParse
   | ToParseFromObjectStream of
       (int, int list) Hashtbl.t * int * int *
-      (int -> int list -> (int * (objectdata ref * int)) list)
+      (int -> int list -> (int * objectdata) list)
 
 type pdfobjmap_key = int
 
-type pdfobjmap = (int, objectdata ref * int) Hashtbl.t
+(* The object map. Object numbers are nearly always dense, from 1 to about the
+number of objects, so objects live in an array indexed by object number, which
+takes a word per object rather than a hash table entry, and is iterated in
+order of object number. A number too large for the array, given how many
+objects there are, goes in [far] instead, so that a malformed or hostile file
+with a huge object number cannot make a huge array: every key in [far] is
+beyond the end of [dense]. Generation numbers are nearly always zero, so only
+the others are kept, in [gens]. [size] is the number of objects. *)
+type pdfobjmap =
+  {mutable dense : objectdata array;
+   far : (int, objectdata) Hashtbl.t;
+   gens : (int, int) Hashtbl.t;
+   mutable size : int}
 
-let pdfobjmap_empty () : pdfobjmap = Hashtbl.create 500
+(* Marks an empty slot in [dense]. Compared physically, and never returned. *)
+let absent = ToParseFromObjectStream (Hashtbl.create 1, -1, -1, fun _ _ -> [])
 
-let pdfobjmap_find key map = Hashtbl.find map key
+let pdfobjmap_empty () =
+  {dense = [||]; far = Hashtbl.create 16; gens = Hashtbl.create 16; size = 0}
 
-let pdfobjmap_add key value map = Hashtbl.replace map key value; map
+let pdfobjmap_length map = map.size
 
-let pdfobjmap_bindings_inorder map =
-  let r = ref [] in Hashtbl.iter (fun k v -> r := (k, v)::!r) map;
-  sort (fun (a, _) (b, _) -> compare a b) !r
+(* How far [dense] may grow: well beyond the number of objects, but not without
+limit. *)
+let dense_limit map = 65536 + 8 * map.size
 
-let pdfobjmap_iter_inorder f map =
-  iter (function (k, v) -> f k v) (pdfobjmap_bindings_inorder map)
+let in_dense map n = n >= 0 && n < Array.length map.dense
 
-let pdfobjmap_bindings map =
-  let r = ref [] in Hashtbl.iter (fun k v -> r := (k, v)::!r) map; !r
+let pdfobjmap_find_opt key map =
+  if in_dense map key then
+    let d = map.dense.(key) in if d == absent then None else Some d
+  else
+    Hashtbl.find_opt map.far key
 
-let pdfobjmap_iter = Hashtbl.iter
+let pdfobjmap_find key map =
+  match pdfobjmap_find_opt key map with Some d -> d | None -> raise Not_found
 
-let pdfobjmap_remove key map = Hashtbl.remove map key; map
+let pdfobjmap_mem key map =
+  match pdfobjmap_find_opt key map with Some _ -> true | None -> false
+
+(* The generation number of an object in the map. *)
+let pdfobjmap_gen key map =
+  match Hashtbl.find_opt map.gens key with Some g -> g | None -> 0
+
+(* Grow [dense] to hold [key], moving into it any entries from [far] which now
+fit. *)
+let grow_dense map key =
+  let len = Array.length map.dense in
+  let len' = max (key + 1) (min (2 * len) (dense_limit map)) in
+  let dense' = Array.make len' absent in
+    Array.blit map.dense 0 dense' 0 len;
+    map.dense <- dense';
+    if Hashtbl.length map.far > 0 then
+      let moving = Hashtbl.fold (fun k v a -> if k < len' then (k, v)::a else a) map.far [] in
+        iter (fun (k, v) -> Hashtbl.remove map.far k; dense'.(k) <- v) moving
+
+(* Add an object, or replace one with the same number. *)
+let pdfobjmap_add key data gen map =
+  if not (pdfobjmap_mem key map) then map.size <- map.size + 1;
+  if key >= 0 && not (in_dense map key) && key < dense_limit map then
+    grow_dense map key;
+  if in_dense map key then map.dense.(key) <- data else Hashtbl.replace map.far key data;
+  if gen <> 0 then Hashtbl.replace map.gens key gen
+  else if Hashtbl.length map.gens > 0 then Hashtbl.remove map.gens key
+
+(* Replace the data of an object, keeping its generation number. Raises
+[Not_found] if there is no such object. *)
+let pdfobjmap_set key data map =
+  if in_dense map key && map.dense.(key) != absent then map.dense.(key) <- data
+  else if Hashtbl.mem map.far key then Hashtbl.replace map.far key data
+  else raise Not_found
+
+let pdfobjmap_remove key map =
+  if pdfobjmap_mem key map then
+    begin
+      map.size <- map.size - 1;
+      if in_dense map key then map.dense.(key) <- absent else Hashtbl.remove map.far key;
+      Hashtbl.remove map.gens key
+    end
+
+(* Iterate in order of object number. Objects added during the iteration may or
+may not be visited. *)
+let pdfobjmap_iter f map =
+  let k = ref 0 in
+    while !k < Array.length map.dense do
+      let d = map.dense.(!k) in
+        if d != absent then f !k d;
+        incr k
+    done;
+    if Hashtbl.length map.far > 0 then
+      iter
+        (fun k -> match Hashtbl.find_opt map.far k with Some d -> f k d | None -> ())
+        (sort compare (Hashtbl.fold (fun k _ a -> k::a) map.far []))
+
+let pdfobjmap_copy map =
+  {dense = Array.copy map.dense;
+   far = Hashtbl.copy map.far;
+   gens = Hashtbl.copy map.gens;
+   size = map.size}
 
 type event = Altered | Deleted
 
@@ -359,7 +437,7 @@ let recurse_dict ?(preserve_order=false) f elts =
   Dictionary (recurse_dict_inner preserve_order f [] elts)
 
 let change_obj doc i obj =
-  fst (pdfobjmap_find i doc.objects.pdfobjects) := Parsed obj
+  pdfobjmap_set i (Parsed obj) doc.objects.pdfobjects
 
 (* Parse an object [n] in document [pdf], updating the object in the document so
 it is ready-parsed should it be required again. *)
@@ -373,8 +451,7 @@ let parse_lazy pdf n =
 
 (* Remove an object. *)
 let removeobj doc o =
-  doc.objects <-
-    {doc.objects with pdfobjects = pdfobjmap_remove o doc.objects.pdfobjects};
+  pdfobjmap_remove o doc.objects.pdfobjects;
   doc.objects.log <- (o, Deleted)::doc.objects.log;
   (* In a read-through copy, the object must not then be found in the original. *)
   match doc.objects.read_through with
@@ -384,11 +461,10 @@ let removeobj doc o =
 (* Look up an object. On an error return Null *)
 let rec lookup_obj doc i =
   try
-    match fst (pdfobjmap_find i doc.objects.pdfobjects) with
-    | {contents = Parsed obj | ParsedAlreadyDecrypted obj} -> obj
-    | {contents = ToParse} -> parse_lazy doc i
-    | {contents =
-        ToParseFromObjectStream (themap, streamobjnum, _, objstreamparser)} ->
+    match pdfobjmap_find i doc.objects.pdfobjects with
+    | Parsed obj | ParsedAlreadyDecrypted obj -> obj
+    | ToParse -> parse_lazy doc i
+    | ToParseFromObjectStream (themap, streamobjnum, _, objstreamparser) ->
          parse_delayed_object_stream themap i streamobjnum doc objstreamparser
   with
     Not_found ->
@@ -409,14 +485,13 @@ and parse_delayed_object_stream themap objnum streamobjnum pdf objstreamparser =
     let objectsfromstream = objstreamparser streamobjnum indexes in
       iter
         (function (objnum, newobject) ->
-           pdf.objects.pdfobjects <-
-             pdfobjmap_add objnum newobject pdf.objects.pdfobjects)
+           (* Objects in object streams have generation number zero. *)
+           pdfobjmap_add objnum newobject 0 pdf.objects.pdfobjects)
         objectsfromstream;
       (* Not removeobj: this is housekeeping, not a change to the document, so
       it must not be logged. An incremental update which freed the object
       stream's number would lose any unchanged objects still in it. *)
-      pdf.objects.pdfobjects <-
-        pdfobjmap_remove streamobjnum pdf.objects.pdfobjects;
+      pdfobjmap_remove streamobjnum pdf.objects.pdfobjects;
       (* In the event that the object number we're looking for wasn't actually
       in the object stream due to a malformed file, we would enter an infinite
       loop parse_delayed_object_stream -> lookup_obj ->
@@ -428,18 +503,18 @@ and parse_delayed_object_stream themap objnum streamobjnum pdf objstreamparser =
 
 (* Parse all object streams in a document *)
 (* Only the unresolved objects are collected: lookup_obj on a parsed object is a
-no-op. Keys are gathered first, because resolution alters the table. Order is
-as for [pdfobjmap_bindings]. *)
+no-op. Keys are gathered first, because resolution alters the table. They are
+resolved in order of object number. *)
 let resolve_all_delayed_object_streams pdf =
   no_read_through "resolve_all_delayed_object_streams" pdf;
   let r = ref [] in
-    Hashtbl.iter
+    pdfobjmap_iter
       (fun k v ->
          match v with
-         | {contents = Parsed _ | ParsedAlreadyDecrypted _}, _ -> ()
+         | Parsed _ | ParsedAlreadyDecrypted _ -> ()
          | _ -> r := k::!r)
       pdf.objects.pdfobjects;
-    iter (fun n -> ignore (lookup_obj pdf n)) !r
+    iter (fun n -> ignore (lookup_obj pdf n)) (rev !r)
 
 (* Return a float from a PDF number. *)
 let rec getnum pdf = function
@@ -473,13 +548,11 @@ direct object. A hanging indirect is defined as Null. *)
 let rec direct pdf = function
   | Indirect i ->
       begin try
-        match fst (pdfobjmap_find i pdf.objects.pdfobjects) with
-        | {contents = Parsed pdfobject | ParsedAlreadyDecrypted pdfobject} ->
+        match pdfobjmap_find i pdf.objects.pdfobjects with
+        | Parsed pdfobject | ParsedAlreadyDecrypted pdfobject ->
             direct pdf pdfobject
-        | {contents = ToParse} -> parse_lazy pdf i
-        | {contents =
-             ToParseFromObjectStream (themap, streamobjnum, _, objstreamparser)}
-           ->
+        | ToParse -> parse_lazy pdf i
+        | ToParseFromObjectStream (themap, streamobjnum, _, objstreamparser) ->
              parse_delayed_object_stream
                themap i streamobjnum pdf objstreamparser
       with
@@ -494,13 +567,13 @@ let rec direct pdf = function
 (* Iterate over a stream. *)
 let iter_stream f pdf =
   no_read_through "iter_stream" pdf;
-  let rec iter_stream_inner f i = function
-    | ({contents = ParsedAlreadyDecrypted (Stream _ as stream)}
-    | {contents = Parsed (Stream _ as stream)}), _ -> f stream
-    | {contents = ToParse}  as r, g ->
-        r := Parsed (parse_lazy pdf i);
-        iter_stream_inner f i (r, g)
-    | {contents = ToParseFromObjectStream _}, _ ->
+  let iter_stream_inner f i = function
+    | ParsedAlreadyDecrypted (Stream _ as stream)
+    | Parsed (Stream _ as stream) -> f stream
+    | ToParse ->
+        (* parse_lazy stores the parsed object in the map. *)
+        begin match parse_lazy pdf i with Stream _ as stream -> f stream | _ -> () end
+    | ToParseFromObjectStream _ ->
         (* Can't be any streams in here.. *)
         ()
     | _ -> ()
@@ -563,8 +636,7 @@ let addobj_given_num doc (num, obj) =
   (*Pdfe.log (Printf.sprintf "addobj_given_num, num = %i\n" num);*)
   doc.objects.maxobjnum <-
     max doc.objects.maxobjnum num;
-  doc.objects.pdfobjects <-
-    pdfobjmap_add num (ref (Parsed obj), 0) doc.objects.pdfobjects;
+  pdfobjmap_add num (Parsed obj) 0 doc.objects.pdfobjects;
   doc.objects.log <- (num, Altered)::doc.objects.log
 
 (* Follow a chain from the root, finding a dictionary entry to replace (or add).
@@ -756,14 +828,13 @@ let make_matrix tr =
 (* Iterate over the objects in a document, in order of increasing
 object number. *)
 let objiter f doc =
-  (* PdfObjMap.iter doesn't like you altering the map inside the iteration. *)
   resolve_all_delayed_object_streams doc;
   let f' k v =
     match v with
-    | {contents = Parsed obj}, _ -> f k obj
-    | {contents = ParsedAlreadyDecrypted obj}, _ -> f k obj
-    | {contents = ToParse}, _ -> f k (parse_lazy doc k)
-    | {contents = ToParseFromObjectStream (themap, s, _, func)}, _ ->
+    | Parsed obj -> f k obj
+    | ParsedAlreadyDecrypted obj -> f k obj
+    | ToParse -> f k (parse_lazy doc k)
+    | ToParseFromObjectStream (themap, s, _, func) ->
          f k (parse_delayed_object_stream themap k s doc func)
   in
     pdfobjmap_iter f' doc.objects.pdfobjects
@@ -810,50 +881,32 @@ let objselfmap f doc =
     if not (same_for_log obj obj') then
       doc.objects.log <- (k, Altered)::doc.objects.log
   in
+  let map = doc.objects.pdfobjects in
   let rec f' k v =
     match v with
-    | {contents = Parsed obj} as r, _ ->
+    | Parsed obj ->
         let obj' = f obj in
           changed k obj obj';
-          r := Parsed obj'
-    | {contents = ParsedAlreadyDecrypted obj} as r, _ ->
+          pdfobjmap_set k (Parsed obj') map
+    | ParsedAlreadyDecrypted obj ->
         let obj' = f obj in
           changed k obj obj';
-          r := ParsedAlreadyDecrypted obj'
-    | {contents = ToParse}, _ ->
-        ignore (parse_lazy doc k); f' k v
-    | {contents = ToParseFromObjectStream (themap, s, _, func)}, _ ->
+          pdfobjmap_set k (ParsedAlreadyDecrypted obj') map
+    | ToParse ->
+        ignore (parse_lazy doc k); f' k (pdfobjmap_find k map)
+    | ToParseFromObjectStream (themap, s, _, func) ->
         ignore (parse_delayed_object_stream themap k s doc func);
-        f' k v
+        f' k (pdfobjmap_find k map)
   in
     pdfobjmap_iter f' doc.objects.pdfobjects
 
-let objiter_inorder f doc =
-  (* PdfObjMap.iter doesn't like you altering the map inside the iteration. *)
-  resolve_all_delayed_object_streams doc;
-  let f' k v =
-    match v with
-    | {contents = Parsed obj}, _ -> f k obj
-    | {contents = ParsedAlreadyDecrypted obj}, _ -> f k obj
-    | {contents = ToParse}, _ -> f k (parse_lazy doc k)
-    | {contents = ToParseFromObjectStream (themap, s, _, func)}, _ ->
-         f k (parse_delayed_object_stream themap k s doc func)
-  in
-    pdfobjmap_iter_inorder f' doc.objects.pdfobjects
+(* Now the same as [objiter], since that too goes in order of object number. *)
+let objiter_inorder = objiter
 
 (* Same, but also pass generation number. *)
 let objiter_gen f doc =
-  (* PdfObjMap.iter doesn't like you altering the map inside the iteration. *)
-  resolve_all_delayed_object_streams doc;
-  let f' k v =
-    match v with
-    | {contents = Parsed obj}, g -> f k g obj
-    | {contents = ParsedAlreadyDecrypted obj}, g -> f k g obj
-    | {contents = ToParse}, g -> f k g (parse_lazy doc k)
-    | {contents = ToParseFromObjectStream (themap, s, _, func)}, g ->
-         f k g (parse_delayed_object_stream themap k s doc func)
-  in
-    pdfobjmap_iter f' doc.objects.pdfobjects
+  let map = doc.objects.pdfobjects in
+    objiter (fun k obj -> f k (pdfobjmap_gen k map) obj) doc
 
 (* Return a list of object numbers. *)
 let objnumbers pdf =
@@ -881,17 +934,18 @@ let addobj doc obj =
     addobj_given_num doc (num, obj);
     num
 
-(* Make a objects entry from a list of (number, object) pairs. *)
+(* Make a objects entry from a list of (number, (object data, generation))
+pairs. Where a number appears more than once, the last one wins. *)
 let objects_of_list parse l =
   let maxobj = ref 0
-  in let map = ref (pdfobjmap_empty ()) in
+  in let map = pdfobjmap_empty () in
     iter
-      (fun (k, v) ->
+      (fun (k, (v, gen)) ->
          maxobj := max !maxobj k;
-         map := pdfobjmap_add k v !map)
+         pdfobjmap_add k v gen map)
       l;
     {parse = parse;
-     pdfobjects = !map;
+     pdfobjects = map;
      maxobjnum = !maxobj;
      object_stream_ids = null_hash ();
      log = [];
@@ -992,7 +1046,7 @@ let renumber ?(preserve_order=false) change_table pdf =
   let targets = Hashtbl.create (Hashtbl.length change_table) in
     Hashtbl.iter (fun _ v -> Hashtbl.replace targets v ()) change_table;
   let nullify i =
-    Hashtbl.mem targets i && not (Hashtbl.mem pdf.objects.pdfobjects i)
+    Hashtbl.mem targets i && not (pdfobjmap_mem i pdf.objects.pdfobjects)
   in
   let root' =
     match tryfind change_table pdf.root with Some x -> x | None -> pdf.root
@@ -1010,7 +1064,7 @@ let renumber ?(preserve_order=false) change_table pdf =
       in
         objects_of_list
           pdf.objects.parse
-          (combine nums' (map (fun x -> ref (Parsed x), 0) objs'))
+          (combine nums' (map (fun x -> Parsed x, 0) objs'))
   in
     (* Update the object_stream_ids so object streams will be
     conserved over PDF merges *)
@@ -1206,14 +1260,14 @@ let detach pdf =
         let table = pdfobjmap_empty () in
           Hashtbl.iter
             (fun n () ->
-               match Hashtbl.find_opt own n with
-               | Some v -> Hashtbl.replace table n v
+               match pdfobjmap_find_opt n own with
+               | Some v -> pdfobjmap_add n v (pdfobjmap_gen n own) table
                | None ->
                    if not (Hashtbl.mem rt.deleted n || rt.hidden n) then
                      let obj = lookup_obj rt.from n in
                        (* lookup_obj gives null for a missing object, too. *)
-                       if Hashtbl.mem rt.from.objects.pdfobjects n then
-                         Hashtbl.replace table n (ref (Parsed obj), 0))
+                       if pdfobjmap_mem n rt.from.objects.pdfobjects then
+                         pdfobjmap_add n (Parsed obj) (pdfobjmap_gen n rt.from.objects.pdfobjects) table)
             !found;
           pdf.objects.pdfobjects <- table;
           pdf.objects.read_through <- None
@@ -1362,10 +1416,8 @@ let deep_copy_pdfobjects frompdf from =
     do we really need that? *)
     let pdfobjmap = pdfobjmap_empty () in
       pdfobjmap_iter
-        (fun objnum ({contents = objdata}, gen) ->
-           ignore
-             (pdfobjmap_add
-                objnum (ref (deep_copy_objdata objdata), gen) pdfobjmap))
+        (fun objnum objdata ->
+           pdfobjmap_add objnum (deep_copy_objdata objdata) (pdfobjmap_gen objnum from) pdfobjmap)
         from;
       pdfobjmap
 

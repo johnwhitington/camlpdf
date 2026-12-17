@@ -138,7 +138,7 @@ must not be decrypted again. An object which is not in the document (for
 example, one being encrypted by [encrypt_object]) is not one of those. *)
 let already_decrypted pdf obj =
   match Pdf.pdfobjmap_find obj pdf.Pdf.objects.Pdf.pdfobjects with
-  | {contents = Pdf.ParsedAlreadyDecrypted _}, _ -> true
+  | Pdf.ParsedAlreadyDecrypted _ -> true
   | _ -> false
   | exception Not_found -> false
 
