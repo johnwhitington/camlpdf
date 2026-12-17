@@ -599,8 +599,8 @@ let add_root pageroot extras pdf =
  * previous call to Pdf.page_reference_numbers *)
 let rec pagenumber_of_target ?fastrefnums pdf = function
  | Pdfdest.NullDestination -> 0
- | Pdfdest.NamedDestination _ -> 0
- | Pdfdest.StringDestination _ -> 0
+ | Pdfdest.NamedDestination n -> pagenumber_of_named_target ?fastrefnums pdf (Pdf.Name n)
+ | Pdfdest.StringDestination s -> pagenumber_of_named_target ?fastrefnums pdf (Pdf.String s)
  | Pdfdest.Action a ->
      begin match Pdf.lookup_direct pdf "/S" a, Pdf.lookup_direct pdf "/D" a with
      | Some (Pdf.Name "/GoTo"), Some dest ->
@@ -619,6 +619,14 @@ let rec pagenumber_of_target ?fastrefnums pdf = function
              match position_1 i (Pdf.page_reference_numbers pdf) with
              | Some n -> n
              | None -> 0
+
+(* A named destination (from a shallow read, such as when bookmarks are read
+with ~preserve_actions:true) is looked up in the document's destinations. If it
+does not resolve to a destination, it has no page. *)
+and pagenumber_of_named_target ?fastrefnums pdf name =
+  match Pdfdest.read_destination pdf name with
+  | Pdfdest.NamedDestination _ | Pdfdest.StringDestination _ -> 0
+  | dest -> pagenumber_of_target ?fastrefnums pdf dest
 
 (* Return a new PDF containing everything the old one does, but with new pages.
 
@@ -1125,9 +1133,14 @@ let fixup_duplicate_annots pdf =
    points to a missing page. *)
 
 (* FIXME /Dests could alternatively be in directly in document catalog, in very old PDFs. *)
-(* FIXME Dictionary instead of array in /Dests entry *)
-let was_nulled pdf (_, d) =
+let rec was_nulled pdf (n, d) =
   match Pdf.direct pdf d with
+  | Pdf.Dictionary _ as dict ->
+      begin match Pdf.lookup_immediate "/D" dict with
+      | Some dest -> was_nulled pdf (n, dest)
+      | None -> false
+      end
+  | Pdf.Array (Pdf.Null::_) -> true
   | Pdf.Array (Pdf.Indirect i::_) ->
       begin match Pdf.lookup_obj pdf i with
       | Pdf.Null | exception Not_found -> true
