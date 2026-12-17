@@ -76,15 +76,79 @@ let pdf_max_real = 3.403e38
 external format_float: string -> float -> string
   = "caml_format_float"
 
+(* The same as string_of_int, but faster, since string_of_int goes through C's
+sprintf. min_int, which has no positive counterpart, is left to string_of_int. *)
+let format_int n =
+  if n = min_int then string_of_int n else
+    let a = if n < 0 then ~-n else n in
+    let rec digits a k = if a < 10 then k else digits (a / 10) (k + 1) in
+    let sign = if n < 0 then 1 else 0 in
+    let len = sign + digits a 1 in
+    let b = Bytes.create len in
+    let a = ref a in
+      for j = len - 1 downto sign do
+        Bytes.set b j (Char.unsafe_chr (48 + !a mod 10));
+        a := !a / 10
+      done;
+      if sign = 1 then Bytes.set b 0 '-';
+      Bytes.unsafe_to_string b
+
+(* A fast path for "%.12g", which is slow, giving exactly the same result. For
+a non-integer x with |x| >= 0.0001, find the least k >= 1 such that m / 10^k = x,
+where m is the integer nearest to |x| * 10^k, and m has at most twelve digits.
+Since m and 10^k are exactly representable and division is correctly rounded, x
+is then the double nearest to m * 10^-k, so within a relative 2^-53 of it. That
+is far closer than the spacing of twelve-digit decimals, so "%.12g", which rounds
+x to twelve significant digits, gives exactly m * 10^-k: the digits of m with a
+point inserted k places from the right. Since k is the least, the last digit is
+not zero, and since x is not an integer, m * 10^-k is not either. No exponent
+appears, since 0.0001 <= m * 10^-k < 10^11. On a platform with a smaller int,
+m is limited to below max_int. If there is no such k, the caller uses "%.12g". *)
+
+let fast_format_limit = Float.min 1e12 max_int_float
+
+let fast_format_pow10 = Array.init 12 (fun k -> float_of_string ("1e" ^ string_of_int k))
+
+(* Find k, or return 0 if there is none. ax is |x|. *)
+let rec fast_format_places ax k =
+  if k > 11 then 0 else
+    let p = fast_format_pow10.(k) in
+    let m = Float.round (ax *. p) in
+      if m >= fast_format_limit then 0
+      else if m /. p = ax then k
+      else fast_format_places ax (k + 1)
+
+let fast_format x k =
+  let ax = Float.abs x in
+  let m = int_of_float (Float.round (ax *. fast_format_pow10.(k))) in
+  let intpart = ref m in
+    for _ = 1 to k do intpart := !intpart / 10 done;
+    let istr = format_int !intpart in
+    let sign = if x < 0. then 1 else 0 in
+    let li = String.length istr in
+    let b = Bytes.create (sign + li + 1 + k) in
+      if sign = 1 then Bytes.set b 0 '-';
+      Bytes.blit_string istr 0 b sign li;
+      Bytes.set b (sign + li) '.';
+      let f = ref m in
+        for j = k - 1 downto 0 do
+          Bytes.set b (sign + li + 1 + j) (Char.unsafe_chr (48 + !f mod 10));
+          f := !f / 10
+        done;
+        Bytes.unsafe_to_string b
+
 let format_finite_real x =
   if Float.is_integer x then
     if x >= min_int_float && x < max_int_float
-      then string_of_int (int_of_float x)
+      then format_int (int_of_float x)
       else format_float "%.0f" x
   else
     if x < 0.0001 && x > -. 0.0001 then format_float "%f" x else
-      let s = format_float "%.12g" x in
-        if String.contains s 'e' then format_float "%.0f" x else s
+      match fast_format_places (Float.abs x) 1 with
+      | 0 ->
+          let s = format_float "%.12g" x in
+            if String.contains s 'e' then format_float "%.0f" x else s
+      | k -> fast_format x k
 
 let format_real x =
   match classify_float x with
@@ -183,7 +247,7 @@ and strings_of_dictionary ?(hex=false) f changetable = function
 and strings_of_pdf ?(hex=false) f changetable = function
   | Pdf.Null ->  f (WString "null")
   | Pdf.Boolean b -> f (WString (string_of_bool b))
-  | Pdf.Integer n ->  f (WString (string_of_int n))
+  | Pdf.Integer n ->  f (WString (format_int n))
   | Pdf.Real r -> f (WString (format_real r))
   | Pdf.String s ->
       if hex
@@ -215,7 +279,7 @@ and strings_of_pdf ?(hex=false) f changetable = function
   | Pdf.Indirect n ->
       begin match Hashtbl.find changetable n with
       | n' ->
-          f (WString (string_of_int n'));
+          f (WString (format_int n'));
           f (WString " 0 R")
       | exception Not_found ->
           (* An empty change table means no renumbering. Otherwise it maps
@@ -223,7 +287,7 @@ and strings_of_pdf ?(hex=false) f changetable = function
           null. Keeping [n] might make it point to whichever object has been
           renumbered to [n]. *)
           if Hashtbl.length changetable = 0
-            then (f (WString (string_of_int n)); f (WString " 0 R"))
+            then (f (WString (format_int n)); f (WString " 0 R"))
             else f (WString "null")
       end
 
@@ -262,7 +326,7 @@ let debug_whole_pdf pdf =
   Pdf.objiter (fun i o -> Pdfe.log (Printf.sprintf "%i = %s\n" i (string_of_pdf o))) pdf
 
 let strings_of_pdf_object f (_, pdfobject) n' changetable =
-  f (WString (string_of_int n'));
+  f (WString (format_int n'));
   f (WString " 0 obj\n");
   strings_of_pdf f changetable pdfobject;
   f (WString "\nendobj\n")
@@ -355,9 +419,9 @@ let bake_object_streams compress pdf numbers =
                in
                  iter2
                    (fun o boff ->
-                      output.Pdfio.output_string (string_of_int o);
+                      output.Pdfio.output_string (format_int o);
                       output.Pdfio.output_string " ";
-                      output.Pdfio.output_string (string_of_int boff);
+                      output.Pdfio.output_string (format_int boff);
                       output.Pdfio.output_string " ")
                    objects
                    byte_offsets;

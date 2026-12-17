@@ -115,7 +115,7 @@ let find_eof i =
 let string_of_lexeme = function
   | LexNull -> "null"
   | LexBool b -> string_of_bool b
-  | LexInt i -> string_of_int i
+  | LexInt i -> Pdfwrite.format_int i
   | LexReal f -> Pdfwrite.format_real f
   | LexString s -> Pdfwrite.make_pdf_string s
   | LexName s -> s
@@ -207,8 +207,10 @@ let lex_bool i =
   | "false" -> LexBool false
   | _ -> LexNone
 
-(* Lex an int or float. See PDF manual for details of policy. *)
-let lex_number i =
+(* Lex an int or float, in general. See PDF manual for details of policy. This
+handles all the odd forms numbers take in malformed files, deferring to
+int_of_string and float_of_string. *)
+let lex_number_general i =
   let pos = i.pos_in () in
     try
       match Pdfgenlex.lex_single i with
@@ -223,6 +225,59 @@ let lex_number i =
           (float_of_string
              (i.seek_in pos; (getuntil_white_or_delimiter_string i)))
           (* [float_of_string] never fails. *)
+
+(* Lex a number quickly, giving exactly what [lex_number_general] would. Only the
+common forms are handled here: an optional '-', then digits, then optionally a
+'.' and more digits, with at least one digit, followed by whitespace, a
+delimiter or the end of input. Anything else (a '+', an exponent, '_', '--',
+too many digits and so on) goes to [lex_number_general].
+
+Without a '.', the number is an int. At most [max_int_digits] digits are taken,
+so it cannot overflow on any platform. With a '.', the digits make an integer m,
+and with k digits after the point the number is m / 10^k. At most
+[max_real_digits] digits are taken, so m < 2^53 and k <= 15: m and 10^k are then
+exactly representable, and since division is correctly rounded, m /. 10^k is
+the double nearest to the decimal, which is what float_of_string gives. *)
+let max_int_digits = String.length (string_of_int max_int) - 1
+
+let max_real_digits = min 15 max_int_digits
+
+let pow10 = Array.init 16 (fun k -> float_of_string ("1e" ^ string_of_int k))
+
+let ends_number c =
+  c = Pdfio.no_more || is_whitespace_or_delimiter (Char.unsafe_chr c)
+
+let lex_number i =
+  let p = i.pos_in () in
+  let c = ref (i.input_byte ()) in
+  let neg = !c = 45 (* '-' *) in
+    if neg then c := i.input_byte ();
+    let acc = ref 0 and n = ref 0 in
+      while !c >= 48 && !c <= 57 && !n < max_int_digits do
+        acc := !acc * 10 + !c - 48; incr n; c := i.input_byte ()
+      done;
+      if !c <> 46 (* '.' *) then
+        if !n > 0 && ends_number !c then
+          begin
+            i.seek_in (p + (if neg then 1 else 0) + !n);
+            LexInt (if neg then ~- !acc else !acc)
+          end
+        else
+          (i.seek_in p; lex_number_general i)
+      else
+        let intdigits = !n in
+          c := i.input_byte ();
+          while !c >= 48 && !c <= 57 && !n < max_real_digits do
+            acc := !acc * 10 + !c - 48; incr n; c := i.input_byte ()
+          done;
+          if !n > 0 && intdigits <= max_real_digits && ends_number !c then
+            begin
+              i.seek_in (p + (if neg then 1 else 0) + !n + 1);
+              let f = float_of_int !acc /. Array.unsafe_get pow10 (!n - intdigits) in
+                LexReal (if neg then -. f else f)
+            end
+          else
+            (i.seek_in p; lex_number_general i)
 
 (* Names repeat a great deal, so we keep one [Pdf.Name] object for each, whose
    string serves for dictionary keys too, saving memory when many objects are
@@ -695,24 +750,6 @@ let lex_fixed i word lexeme fallback =
     then (i.seek_in (p + l); lexeme)
     else (i.seek_in p; fallback i)
 
-(* The same for integers: an optional '-' and 1 to 18 decimal digits, followed
-by whitespace, a delimiter or end of input. Anything else (a '+', '.', an
-exponent, '_', more digits, '--' and so on) goes to [lex_number], which decides
-what int_of_string and float_of_string make of it. *)
-let lex_int_fast i =
-  let p = i.pos_in () in
-  let neg = i.input_byte () = Char.code '-' in
-  if not neg then i.seek_in p;
-  let start = if neg then p + 1 else p in
-  let acc = ref 0 and n = ref 0 and c = ref (i.input_byte ()) in
-    while !c >= 48 && !c <= 57 && !n < 18 do
-      acc := !acc * 10 + !c - 48; incr n; c := i.input_byte ()
-    done;
-    if !n > 0 && (!c = Pdfio.no_more || is_whitespace_or_delimiter (Char.chr !c)) then
-      (i.seek_in (start + !n); LexInt (if neg then ~- !acc else !acc))
-    else
-      (i.seek_in p; lex_number i)
-
 (* Find the next lexeme in the channel and return it. The latest-first lexeme
 list [previous_lexemes] contains all things thus-far lexed. [dictlevel] is a
 number representing the dictionary and/or array nesting level. If [endonstream]
@@ -729,8 +766,7 @@ let lex_next dictlevel arraylevel endonstream i previous_lexemes p opt lexobj =
       | 't' -> lex_fixed i "true" (LexBool true) lex_bool
       | 'f' -> lex_fixed i "false" (LexBool false) lex_bool
       | '/' -> lex_name i
-      | x when (x >= '0' && x <= '9') || x = '-' -> lex_int_fast i
-      | '+' | '.' -> lex_number i
+      | '0'..'9' | '-' | '+' | '.' -> lex_number i
       | '[' -> nudge i; incr arraylevel; LexLeftSquare
       | ']' -> nudge i; decr arraylevel; LexRightSquare
       | '(' -> lex_string i
@@ -1136,7 +1172,7 @@ let lex_stream_object
                     for x = 1 to n * 2 do
                       dropwhite i;
                       rawnums =|
-                        match lex_int_fast i with
+                        match lex_number i with
                         | LexInt i -> i
                         | k ->
                             raise

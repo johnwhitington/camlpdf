@@ -84,6 +84,9 @@ val make_hex_pdf_string : string -> string
 (** PDF requires floats to be converted to strings in a particular way (for example, avoiding scientific notation). *)
 val format_real : float -> string
 
+(** The same as [string_of_int], but faster. *)
+val format_int : int -> string
+
 (** Convert an internal string to PDF string format. *)
 val make_pdf_string : string -> string
 

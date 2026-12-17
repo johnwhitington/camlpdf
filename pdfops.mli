@@ -1,8 +1,32 @@
 (** Parsing PDF Graphics Streams *)
 
-(** A flat representation of the PDF graphics stream operators. Where the operator
-contains the asterisk character (not allowable in OCaml syntax), a prime is
-substituted. *)
+(** {2 Operator arguments} *)
+type point = {x : float; y : float}
+
+type curve = {x1 : float; y1 : float; x2 : float; y2 : float; x3 : float; y3 : float}
+
+type rect = {rx : float; ry : float; rw : float; rh : float}
+
+type rgb = {red : float; green : float; blue : float}
+
+type cmyk = {cyan : float; magenta : float; yellow : float; black : float}
+
+(** The elements of a TJ operator: strings and kerns. The representation is
+compact and private: use [tj_to_list] and [tj_of_list]. *)
+type tj
+
+(** The elements of a TJ operator, in order, as [Pdf.String] and [Pdf.Real]
+objects. *)
+val tj_to_list : tj -> Pdf.pdfobject list
+
+(** Make the elements of a TJ operator from [Pdf.String], [Pdf.Real] and
+[Pdf.Integer] objects. Empty strings, which show nothing, are dropped. Any other
+object is dropped with a warning. *)
+val tj_of_list : Pdf.pdfobject list -> tj
+
+(** {2 Operators} *)
+
+(** PDF graphics stream operators. *)
 type t =
   | Op_w of float
   | Op_J of int
@@ -15,13 +39,13 @@ type t =
   | Op_q
   | Op_Q
   | Op_cm of Pdftransform.transform_matrix
-  | Op_m of float * float
-  | Op_l of float * float
-  | Op_c of float * float * float * float * float * float
+  | Op_m of point
+  | Op_l of point
+  | Op_c of curve
   | Op_v of float * float * float * float
   | Op_y of float * float * float * float
   | Op_h
-  | Op_re of float * float * float * float
+  | Op_re of rect
   | Op_S
   | Op_s
   | Op_f
@@ -43,15 +67,15 @@ type t =
   | Op_Tf of string * float
   | Op_Tr of int
   | Op_Ts of float
-  | Op_Td of float * float
-  | Op_TD of float * float
+  | Op_Td of point
+  | Op_TD of point
   | Op_Tm of Pdftransform.transform_matrix
   | Op_T'
   | Op_Tj of string
-  | Op_TJ of Pdf.pdfobject list
+  | Op_TJ of tj
   | Op_' of string
   | Op_'' of float * float * string
-  | Op_d0 of float * float
+  | Op_d0 of point
   | Op_d1 of float * float * float * float * float * float
   | Op_CS of string
   | Op_cs of string
@@ -63,10 +87,10 @@ type t =
   | Op_scnName of string * float list
   | Op_G of float
   | Op_g of float
-  | Op_RG of float * float * float
-  | Op_rg of float * float * float
-  | Op_K of float * float * float * float
-  | Op_k of float * float * float * float
+  | Op_RG of rgb
+  | Op_rg of rgb
+  | Op_K of cmyk
+  | Op_k of cmyk
   | Op_sh of string
   | InlineImage of (Pdf.pdfobject * Pdf.pdfobject option * Pdfio.bytes)
   | Op_Do of string

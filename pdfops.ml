@@ -4,6 +4,68 @@ open Pdfio
 let debug = ref false
 let write_comments = ref false
 
+(* The arguments of some graphics operators. *)
+type point = {x : float; y : float}
+type curve = {x1 : float; y1 : float; x2 : float; y2 : float; x3 : float; y3 : float}
+type rect = {rx : float; ry : float; rw : float; rh : float}
+type rgb = {red : float; green : float; blue : float}
+type cmyk = {cyan : float; magenta : float; yellow : float; black : float}
+
+(* The elements of a TJ operator, held as pairs in two arrays of the same
+   length, which take much less memory than a list of objects. A pair's string
+   is "" if it has none, and its kern is [no_kern] if it has none. Each string
+   begins a new pair. Each kern completes the current pair, or begins a new one
+   if the current pair already has a kern. Empty strings show nothing, so they
+   are dropped. *)
+type tj = {strings : string array; kerns : float array}
+
+(* A PDF cannot contain an infinite number, so infinity is free to mean "no
+   kern". Unlike nan, it is equal to itself, so operators can be compared with
+   (=). *)
+let no_kern = Float.infinity
+
+(* Pdfwrite writes an infinite real as this, its largest real, so storing an
+   infinite kern from a file as this does not change what is written. *)
+let max_kern = 3.403e38
+
+let tj_to_list {strings; kerns} =
+  let r = ref [] in
+    for i = Array.length strings - 1 downto 0 do
+      let k = kerns.(i) in
+        if k <> no_kern then r := Pdf.Real k :: !r;
+        let s = strings.(i) in
+          if s <> "" then r := Pdf.String s :: !r
+    done;
+    !r
+
+let tj_kern = function
+  | Pdf.Real r -> if r = no_kern then max_kern else r
+  | Pdf.Integer i -> float_of_int i
+  | _ -> assert false
+
+let tj_of_list l =
+  let rec count n kern_free = function
+    | [] -> n
+    | Pdf.String "" :: t -> count n kern_free t
+    | Pdf.String _ :: t -> count (n + 1) true t
+    | (Pdf.Real _ | Pdf.Integer _) :: t -> count (if kern_free then n else n + 1) false t
+    | _ :: t -> Pdfe.log "Warning: malformed TJ element; skipping\n"; count n kern_free t
+  in
+  let n = count 0 false l in
+  let strings = Array.make n "" and kerns = Array.make n no_kern in
+  (* i is the index of the current pair: -1 before the first. *)
+  let rec fill i kern_free = function
+    | [] -> ()
+    | Pdf.String "" :: t -> fill i kern_free t
+    | Pdf.String s :: t -> strings.(i + 1) <- s; fill (i + 1) true t
+    | (Pdf.Real _ | Pdf.Integer _ as k) :: t ->
+        let i = if kern_free then i else i + 1 in
+          kerns.(i) <- tj_kern k; fill i false t
+    | _ :: t -> fill i kern_free t
+  in
+    fill (-1) false l;
+    {strings; kerns}
+
 (* Graphics operators. *)
 type t =
   | Op_w of float (* Set line width *)
@@ -17,13 +79,13 @@ type t =
   | Op_q (* Save graphics state to stack *)
   | Op_Q (* Restore graphics state from stack *)
   | Op_cm of Pdftransform.transform_matrix (*r Modify CTM by concatenation *)
-  | Op_m of float * float (* Begin a new subpath *)
-  | Op_l of float * float (* Append a straight segment *)
-  | Op_c of float * float * float * float * float * float (* Cubic bezier *)
+  | Op_m of point (* Begin a new subpath *)
+  | Op_l of point (* Append a straight segment *)
+  | Op_c of curve (* Cubic bezier *)
   | Op_v of float * float * float * float (* Similar. *)
   | Op_y of float * float * float * float (* Similar. *)
   | Op_h (* Close subpath *)
-  | Op_re of float * float * float * float (* Append rectangle *)
+  | Op_re of rect (* Append rectangle *)
   | Op_S (* Stroke a path *)
   | Op_s (* Close and stroke path *) 
   | Op_f (* Fill path, non-zero *)
@@ -45,15 +107,15 @@ type t =
   | Op_Tf of string * float (* Set font size *)
   | Op_Tr of int (* Set text rendering mode *)
   | Op_Ts of float (* Set text rise *)
-  | Op_Td of float * float (* Move to next line *)
-  | Op_TD of float * float (* Ditto, but set leading *)
+  | Op_Td of point (* Move to next line *)
+  | Op_TD of point (* Ditto, but set leading *)
   | Op_Tm of Pdftransform.transform_matrix (* Set text and line matrices *)
   | Op_T' (* T* operator. Move text to the next line *)
   | Op_Tj of string (* Show text string *)
-  | Op_TJ of Pdf.pdfobject list (* Show many text strings *)
+  | Op_TJ of tj (* Show many text strings *)
   | Op_' of string (* Move to next line and show text *)
   | Op_'' of float * float * string (* Ditto, extra parameters *)
-  | Op_d0 of float * float (* Set glyph width info *)
+  | Op_d0 of point (* Set glyph width info *)
   | Op_d1 of float * float * float * float * float * float (* Similar *)
   | Op_CS of string (* Set colour space. *)
   | Op_cs of string (* Same for nonstroking operations *)
@@ -65,10 +127,10 @@ type t =
   | Op_scnName of string * float list (* Same for Op_scn *)
   | Op_G of float (* set gray *)
   | Op_g of float (* set gray nonstroking *)
-  | Op_RG of float * float * float (* Set stroking colour *)
-  | Op_rg of float * float * float (* Set painting colour *)
-  | Op_K of float * float * float * float (* Set CMYK stroking *)
-  | Op_k of float * float * float * float (* Set CMYK nonstroking *)
+  | Op_RG of rgb (* Set stroking colour *)
+  | Op_rg of rgb (* Set painting colour *)
+  | Op_K of cmyk (* Set CMYK stroking *)
+  | Op_k of cmyk (* Set CMYK nonstroking *)
   | Op_sh of string (* Shading pattern *)
   | InlineImage of (Pdf.pdfobject * Pdf.pdfobject option * bytes) (* Inline image dictionary, previous decodeparams if any, data *)
   | Op_Do of string (* Introduce an XObject *)
@@ -113,11 +175,11 @@ let lexemes_of_op f = function
       f (Obj (Pdfgenlex.LexReal t.Pdftransform.e));
       f (Obj (Pdfgenlex.LexReal t.Pdftransform.f));
       f (Op "cm")
-  | Op_m (a, b) ->
+  | Op_m {x = a; y = b} ->
       f (Obj (Pdfgenlex.LexReal a)); f (Obj (Pdfgenlex.LexReal b)); f (Op "m")
-  | Op_l (a, b) ->
+  | Op_l {x = a; y = b} ->
       f (Obj (Pdfgenlex.LexReal a)); f (Obj (Pdfgenlex.LexReal b)); f (Op "l")
-  | Op_c (a, b, c, d, e, k) ->
+  | Op_c {x1 = a; y1 = b; x2 = c; y2 = d; x3 = e; y3 = k} ->
       f (Obj (Pdfgenlex.LexReal a)); f (Obj (Pdfgenlex.LexReal b));
       f (Obj (Pdfgenlex.LexReal c)); f (Obj (Pdfgenlex.LexReal d));
       f (Obj (Pdfgenlex.LexReal e)); f (Obj (Pdfgenlex.LexReal k)); f (Op "c");
@@ -128,7 +190,7 @@ let lexemes_of_op f = function
       f (Obj (Pdfgenlex.LexReal a)); f (Obj (Pdfgenlex.LexReal b));
       f (Obj (Pdfgenlex.LexReal c)); f (Obj (Pdfgenlex.LexReal d)); f (Op "y")
   | Op_h -> f (Op "h")
-  | Op_re (a, b, c, d) -> 
+  | Op_re {rx = a; ry = b; rw = c; rh = d} ->
       f (Obj (Pdfgenlex.LexReal a)); f (Obj (Pdfgenlex.LexReal b));
       f (Obj (Pdfgenlex.LexReal c)); f (Obj (Pdfgenlex.LexReal d)); f (Op "re")
   | Op_S -> f (Op "S")
@@ -153,9 +215,9 @@ let lexemes_of_op f = function
       f (Obj (Pdfgenlex.LexName k)); f (Obj (Pdfgenlex.LexReal s)); f (Op "Tf")
   | Op_Tr i -> f (Obj (Pdfgenlex.LexInt i)); f (Op "Tr")
   | Op_Ts k -> f (Obj (Pdfgenlex.LexReal k)); f (Op "Ts")
-  | Op_Td (k, k') ->
+  | Op_Td {x = k; y = k'} ->
       f (Obj (Pdfgenlex.LexReal k)); f (Obj (Pdfgenlex.LexReal k')); f (Op "Td")
-  | Op_TD (k, k') ->
+  | Op_TD {x = k; y = k'} ->
       f (Obj (Pdfgenlex.LexReal k)); f (Obj (Pdfgenlex.LexReal k')); f (Op "TD")
   | Op_Tm t ->
        f (Obj (Pdfgenlex.LexReal t.Pdftransform.a));
@@ -167,14 +229,14 @@ let lexemes_of_op f = function
        f (Op "Tm")
   | Op_T' -> f (Op "T*")
   | Op_Tj s -> f (Obj (Pdfgenlex.LexString s)); f (Op "Tj")
-  | Op_TJ l -> f (PdfObj (Pdf.Array l)); f (Op "TJ")
+  | Op_TJ t -> f (PdfObj (Pdf.Array (tj_to_list t))); f (Op "TJ")
   | Op_' s -> f (Obj (Pdfgenlex.LexString s)); f (Op "'")
   | Op_'' (k, k', s) -> 
       f (Obj (Pdfgenlex.LexReal k));
       f (Obj (Pdfgenlex.LexReal k'));
       f (Obj (Pdfgenlex.LexString s));
       f (Op "\"")
-  | Op_d0 (k, k') ->
+  | Op_d0 {x = k; y = k'} ->
       f (Obj (Pdfgenlex.LexReal k)); f (Obj (Pdfgenlex.LexReal k')); f (Op "d0")
   | Op_d1 (a, b, c, d, e, k) ->
       f (Obj (Pdfgenlex.LexReal a)); f (Obj (Pdfgenlex.LexReal b));
@@ -194,16 +256,16 @@ let lexemes_of_op f = function
       f (Obj (Pdfgenlex.LexName s)); f (Op "scn")
   | Op_G k -> f (Obj (Pdfgenlex.LexReal k)); f (Op "G")
   | Op_g k -> f (Obj (Pdfgenlex.LexReal k)); f (Op "g") 
-  | Op_RG (r, g, b) ->
+  | Op_RG {red = r; green = g; blue = b} ->
       f (Obj (Pdfgenlex.LexReal r)); f (Obj (Pdfgenlex.LexReal g));
       f (Obj (Pdfgenlex.LexReal b)); f (Op "RG")
-  | Op_rg (r, g, b) ->
+  | Op_rg {red = r; green = g; blue = b} ->
       f (Obj (Pdfgenlex.LexReal r)); f (Obj (Pdfgenlex.LexReal g));
       f (Obj (Pdfgenlex.LexReal b)); f (Op "rg")
-  | Op_K (c, m, y, k) ->
+  | Op_K {cyan = c; magenta = m; yellow = y; black = k} ->
       f (Obj (Pdfgenlex.LexReal c)); f (Obj (Pdfgenlex.LexReal m));
       f (Obj (Pdfgenlex.LexReal y)); f (Obj (Pdfgenlex.LexReal k)); f (Op "K")
-  | Op_k (c, m, y, k) ->
+  | Op_k {cyan = c; magenta = m; yellow = y; black = k} ->
       f (Obj (Pdfgenlex.LexReal c)); f (Obj (Pdfgenlex.LexReal m));
       f (Obj (Pdfgenlex.LexReal y)); f (Obj (Pdfgenlex.LexReal k)); f (Op "k")
   | Op_sh s -> f (Obj (Pdfgenlex.LexName s)); f (Op "sh")
@@ -225,13 +287,6 @@ let lexemes_of_ops ops =
   let ls = ref [] in
     iter (lexemes_of_op (fun x -> ls := x::!ls)) ops;
     rev !ls
-
-let lexemelists_of_ops (ops : t list) =
-  map
-    (fun op ->
-       let ls = ref [] in
-         lexemes_of_op (fun x -> ls := x::!ls) op; rev !ls)
-    ops
 
 (* Find a string representing some lexemes *)
 let rec filterspecial = function
@@ -366,9 +421,6 @@ let string_of_op op = string_of_ops [op]
 exception LexingEnd
 
 (* Lex a name. *)
-(* Names are decoded (#xx escapes resolved) exactly as in the object parser, so
-that content stream operands match resource dictionary keys. They are
-re-escaped by [Pdfwrite.make_pdf_name] on output. *)
 let lex_name i =
   match Pdfread.lex_name i with
   | Pdfgenlex.LexName _ as n -> Obj n
@@ -663,19 +715,6 @@ let lex_next pdf resources i =
   | LexInlineImage _ -> print_string "INLINE IMAGE\n"
   | LexComment -> print_string "COMMENT\n"*)
 
-(* Lex a graphics stream *)
-let lex_stream pdf resources i =
-  let lexemes = ref [] in
-    try
-      while true do
-        match lex_next pdf resources i with
-        | LexComment _ -> ()
-        | lexeme -> lexemes := lexeme::!lexemes
-      done;
-      []
-    with
-      LexingEnd -> rev !lexemes
-
 (* Split the lexemes into sections (zero or more operands followed by an
 operator) and parse each. Section is reversed. *)
 let split s =
@@ -712,16 +751,16 @@ let parse_operator compatibility = function
   | Op "BX"::r -> incr compatibility; Op_BX, r
   | Op "EX"::r -> decr compatibility; Op_EX, r
   | Obj (Pdfgenlex.LexReal tx)::Obj (Pdfgenlex.LexReal ty)::Op "Td"::r ->
-      Op_Td (tx, ty), r
+      Op_Td {x = tx; y = ty}, r
   | Obj (Pdfgenlex.LexReal tx)::Obj (Pdfgenlex.LexReal ty)::Op "TD"::r ->
-      Op_TD (tx, ty), r
+      Op_TD {x = tx; y = ty}, r
   | Obj (Pdfgenlex.LexReal width)::Op "w"::r -> Op_w width, r
   | Obj (Pdfgenlex.LexReal cap)::Op "J"::r -> Op_J (int_of_float cap), r
   | Obj (Pdfgenlex.LexReal join)::Op "j"::r -> Op_j (int_of_float join), r
   | Obj (Pdfgenlex.LexReal x)::Obj (Pdfgenlex.LexReal y)::Op "m"::r ->
-      Op_m (x, y), r
+      Op_m {x; y}, r
   | Obj (Pdfgenlex.LexReal x)::Obj (Pdfgenlex.LexReal y)::Op "l"::r ->
-      Op_l (x, y), r
+      Op_l {x; y}, r
   | Obj (Pdfgenlex.LexReal leading)::Op "TL"::r -> Op_TL leading, r
   | Obj (Pdfgenlex.LexName n)::Obj (Pdfgenlex.LexReal s)::Op "Tf"::r ->
       Op_Tf (n, s), r
@@ -729,19 +768,19 @@ let parse_operator compatibility = function
   | Obj (Pdfgenlex.LexReal r)::
     Obj (Pdfgenlex.LexReal g)::
     Obj (Pdfgenlex.LexReal b)::Op "RG"::rest ->
-      Op_RG (r, g, b), rest
+      Op_RG {red = r; green = g; blue = b}, rest
   | Obj (Pdfgenlex.LexReal r)::
     Obj (Pdfgenlex.LexReal g)::
       Obj (Pdfgenlex.LexReal b)::Op "rg"::rest ->
-      Op_rg (r, g, b), rest
+      Op_rg {red = r; green = g; blue = b}, rest
   | Obj (Pdfgenlex.LexReal g)::Op "G"::r -> Op_G g, r
   | Obj (Pdfgenlex.LexReal g)::Op "g"::r -> Op_g g, r
   | Obj (Pdfgenlex.LexReal c)::Obj (Pdfgenlex.LexReal m)::
     Obj (Pdfgenlex.LexReal y)::Obj (Pdfgenlex.LexReal k)::
-    Op "k"::r -> Op_k (c, m, y, k), r
+    Op "k"::r -> Op_k {cyan = c; magenta = m; yellow = y; black = k}, r
   | Obj (Pdfgenlex.LexReal c)::Obj (Pdfgenlex.LexReal m)::
     Obj (Pdfgenlex.LexReal y)::Obj (Pdfgenlex.LexReal k)::
-    Op "K"::r -> Op_K (c, m, y, k), r
+    Op "K"::r -> Op_K {cyan = c; magenta = m; yellow = y; black = k}, r
   | Obj (Pdfgenlex.LexReal a)::Obj (Pdfgenlex.LexReal b)::
     Obj (Pdfgenlex.LexReal c)::Obj (Pdfgenlex.LexReal d)::
     Obj (Pdfgenlex.LexReal e)::Obj (Pdfgenlex.LexReal f):: Op "cm"::r ->
@@ -770,7 +809,7 @@ let parse_operator compatibility = function
   | Obj (Pdfgenlex.LexReal x1)::Obj (Pdfgenlex.LexReal y1)::
     Obj (Pdfgenlex.LexReal x2)::Obj (Pdfgenlex.LexReal y2)::
     Obj (Pdfgenlex.LexReal x3)::Obj (Pdfgenlex.LexReal y3)::
-     Op "c"::r -> Op_c (x1, y1, x2, y2, x3, y3), r
+     Op "c"::r -> Op_c {x1; y1; x2; y2; x3; y3}, r
   | Obj (Pdfgenlex.LexReal x2)::Obj (Pdfgenlex.LexReal y2)::
     Obj (Pdfgenlex.LexReal x3)::Obj (Pdfgenlex.LexReal y3)::
      Op "v"::r -> Op_v (x2, y2, x3, y3), r
@@ -779,7 +818,7 @@ let parse_operator compatibility = function
      Op "y"::r -> Op_y (x1, y1, x3, y3), r
   | Obj (Pdfgenlex.LexReal x)::Obj (Pdfgenlex.LexReal y)::
     Obj (Pdfgenlex.LexReal w)::Obj (Pdfgenlex.LexReal h)::
-     Op "re"::r -> Op_re (x, y, w, h), r
+     Op "re"::r -> Op_re {rx = x; ry = y; rw = w; rh = h}, r
   | Obj (Pdfgenlex.LexName n)::Op "ri"::r -> Op_ri n, r
   | Obj (Pdfgenlex.LexReal i)::Op "i"::r -> Op_i i, r
   | Obj (Pdfgenlex.LexReal m)::Op "M"::r -> Op_M m, r
@@ -789,7 +828,7 @@ let parse_operator compatibility = function
     Obj (Pdfgenlex.LexString s)::Op "\""::r ->
       Op_'' (aw, ac, s), r
   | Obj (Pdfgenlex.LexReal wx)::Obj (Pdfgenlex.LexReal wy)::Op "d0"::r ->
-      Op_d0 (wx, wy), r
+      Op_d0 {x = wx; y = wy}, r
   | Obj (Pdfgenlex.LexReal wx)::Obj (Pdfgenlex.LexReal wy)::
     Obj (Pdfgenlex.LexReal llx)::Obj (Pdfgenlex.LexReal lly)::
     Obj (Pdfgenlex.LexReal urx)::Obj (Pdfgenlex.LexReal ury)::Op "d1"::r ->
@@ -857,7 +896,7 @@ let parse_operator compatibility = function
                            None)
                       t
                   in
-                    Op_TJ elements
+                    Op_TJ (tj_of_list elements)
               | _ -> raise (Pdf.PDFError "malformed TJ op")
               end
           | Op _::_ as l ->
@@ -883,10 +922,44 @@ split over several streams, which must be concatenated at the lexeme level. *)
 let concat_bytess ss =
   Pdfio.concat_bytes ~sep:(int_of_char ' ') ss
 
+(* Lex and parse a graphics stream. Each operator is parsed as soon as it and
+its operands have been lexed, so the lexemes of the whole stream, which take
+several times the memory of the operators, are never held at once.
+
+The result, and any exception, is as if the whole stream had been lexed before
+any of it was parsed: if parsing fails, the rest of the stream is still lexed,
+so that a lexing error later in the stream is the one raised. *)
 let parse_single_stream pdf resources stream =
   let i = input_of_bytes stream in
-    let lexemes = lex_stream pdf resources i in
-      parse_lexemes (ref 0) lexemes []
+  let compatibility = ref 0 in
+  let ops = ref [] and section = ref [] in
+  let parse_section () =
+    match !section with
+    | [] -> ()
+    | l ->
+        section := [];
+        ops := List.rev_append (parse_lexemes compatibility (rev l) []) !ops
+  in
+  let rec lex_rest () =
+    match lex_next pdf resources i with
+    | _ -> lex_rest ()
+    | exception LexingEnd -> ()
+  in
+  let parse_section_or_lex_rest () =
+    try parse_section () with e -> lex_rest (); raise e
+  in
+    try
+      while true do
+        match lex_next pdf resources i with
+        | LexComment _ -> ()
+        | (Op _ | LexInlineImage _) as lexeme ->
+            section := lexeme :: !section;
+            parse_section_or_lex_rest ()
+        | lexeme -> section := lexeme :: !section
+      done;
+      []
+    with
+      LexingEnd -> parse_section_or_lex_rest (); rev !ops
 
 let parse_stream pdf resources streams =
   let stream = match streams with [s] -> s | _ -> concat_bytess streams in
@@ -908,40 +981,6 @@ let parse_operators pdf resources streams =
 let whitespace = ref " "
 let always_add_whitespace = ref false
 
-(* Give a bigarray representing a list of graphics operators. *)
-let stream_of_lexemes (oplists : lexeme list list) =
-  let strings = map string_of_lexemes oplists in
-    (* Insert whitespace if the neither the last character of a string nor the
-     * first character of the next is a delimiter *)
-    let rec addspaces prev = function
-      [] -> rev prev
-    | [x] -> addspaces (x::prev) []
-    | x::y::r ->
-        if
-             (String.length x > 0 && Pdf.is_delimiter x.[String.length x - 1]
-          || String.length y > 0 && Pdf.is_delimiter y.[0])
-          && not !always_add_whitespace
-        then
-          addspaces (x::prev) (y::r)
-        else
-          addspaces (!whitespace::x::prev) (y::r)
-    in
-      let strings = addspaces [] strings in
-        let total_length =
-          let l = ref 0 in iter (fun s -> l := !l + String.length s) strings; !l
-        in
-          let s = mkbytes total_length in
-          let strings = ref strings in
-          let pos = ref 0 in
-            while !strings <> [] do
-              let str = hd !strings in
-                let l = String.length str in
-                  blit_string_to_bytes str 0 s !pos l;
-                  pos := !pos + l;
-                  strings := tl !strings
-            done;
-            s
-
 (*let print_stream s =
   if bytes_size s > 0 then 
     for x = 0 to bytes_size s - 1 do
@@ -950,8 +989,58 @@ let stream_of_lexemes (oplists : lexeme list list) =
   print_newline ()*)
     
 (* Make a stream from a list of operators. *)
+(* Each operator's text is built in [opbuf], with a space between two lexemes
+unless either side is a delimiter, and then appended to [out]. Between two
+operators [!whitespace] is written, unless the first ends or the second begins
+with a delimiter and [!always_add_whitespace] is false. An operator with no text
+(Op_Unknown) still counts, so whitespace may be written either side of it. The
+lexemes are made and written one at a time, so only the output is held. *)
+let delimiter = Array.init 256 (fun c -> Pdf.is_delimiter (Char.chr c))
+
 let stream_of_ops ops =
-  let data = stream_of_lexemes (lexemelists_of_ops ops) in
+  let out = Buffer.create 4096 and opbuf = Buffer.create 256 in
+  (* The first and last bytes of the operator in [opbuf], or -1 if it is empty. *)
+  let first_byte = ref (-1) and last_byte = ref (-1) in
+  let add_lexeme l =
+    let str = string_of_lexeme l in
+    let n = String.length str in
+      if n > 0 then
+        begin
+          let c = Char.code str.[0] in
+            if !last_byte = -1 then first_byte := c
+            else if not delimiter.(!last_byte) && not delimiter.(c) then Buffer.add_char opbuf ' ';
+            Buffer.add_string opbuf str;
+            last_byte := Char.code str.[n - 1]
+        end
+  in
+  let first = ref true and prev_ends_delimiter = ref false in
+    iter
+      (fun op ->
+         Buffer.clear opbuf;
+         first_byte := -1;
+         last_byte := -1;
+         lexemes_of_op add_lexeme op;
+         if not !first &&
+            (!always_add_whitespace ||
+             not (!prev_ends_delimiter || !first_byte >= 0 && delimiter.(!first_byte)))
+         then
+           Buffer.add_string out !whitespace;
+         first := false;
+         prev_ends_delimiter := !last_byte >= 0 && delimiter.(!last_byte);
+         Buffer.add_buffer out opbuf)
+      ops;
+    (* Copy to the output in chunks, rather than via one whole-stream string. *)
+    let len = Buffer.length out in
+    let data = mkbytes len in
+    let chunk = Bytes.create (min len 65536) in
+    let rec copy pos =
+      if pos < len then
+        let n = min (Bytes.length chunk) (len - pos) in
+          Buffer.blit out pos chunk 0 n;
+          blit_string_to_bytes (Bytes.unsafe_to_string chunk) 0 data pos n;
+          copy (pos + n)
+    in
+      copy 0;
     Pdf.Stream
       (ref
         (Pdf.Dictionary
