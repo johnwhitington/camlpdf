@@ -147,14 +147,24 @@ type pdfobjects =
    mutable parse : (pdfobjmap_key -> pdfobject) option;
    mutable pdfobjects : pdfobjmap;
    mutable object_stream_ids : (int, int) Hashtbl.t;
-   mutable log : (int * event) list}
+   mutable log : (int * event) list;
+   mutable read_through : read_through option}
+
+(* A read-through copy holds only the objects it has added or changed. Looking
+up any other object finds it in [from], unless the copy has deleted it
+([deleted]) or it is hidden ([hidden]), in which case it is null, just as if it
+had been deleted from a full copy. See [read_through_copy] and [detach]. *)
+and read_through =
+  {from : t;
+   deleted : (int, unit) Hashtbl.t;
+   mutable hidden : int -> bool}
 
 (* PDF Document. The major and minor version numbers, the root object number,
 the list of objects and the trailer dictionary.
 
 This represents the contents of a PDF file's user objects (object streams and
 other mechanisms involved only in reading and writing are abstracted away). *)
-type t =
+and t =
   {mutable major : int; 
    mutable minor : int;
    mutable root : int;
@@ -175,7 +185,8 @@ let empty () =
       parse = None;
       pdfobjects = pdfobjmap_empty ();
       object_stream_ids = null_hash ();
-      log = []};
+      log = [];
+      read_through = None};
    trailerdict = Dictionary [];
    was_linearized = false;
    saved_encryption = None;
@@ -184,6 +195,13 @@ let empty () =
 
 (* General exception for low-level errors. *)
 exception PDFError of string
+
+(* Functions which work on every object in a document can see only the objects
+a read-through copy holds itself, so are refused until it is detached. *)
+let no_read_through name doc =
+  match doc.objects.read_through with
+  | Some _ -> raise (PDFError (name ^ ": not possible on a read-through copy (detach it first)"))
+  | None -> ()
 
 let input_pdferror i s =
   Printf.sprintf
@@ -357,7 +375,11 @@ let parse_lazy pdf n =
 let removeobj doc o =
   doc.objects <-
     {doc.objects with pdfobjects = pdfobjmap_remove o doc.objects.pdfobjects};
-  doc.objects.log <- (o, Deleted)::doc.objects.log
+  doc.objects.log <- (o, Deleted)::doc.objects.log;
+  (* In a read-through copy, the object must not then be found in the original. *)
+  match doc.objects.read_through with
+  | Some rt -> Hashtbl.replace rt.deleted o ()
+  | None -> ()
 
 (* Look up an object. On an error return Null *)
 let rec lookup_obj doc i =
@@ -369,7 +391,10 @@ let rec lookup_obj doc i =
         ToParseFromObjectStream (themap, streamobjnum, _, objstreamparser)} ->
          parse_delayed_object_stream themap i streamobjnum doc objstreamparser
   with
-    Not_found -> Null
+    Not_found ->
+      match doc.objects.read_through with
+      | Some rt when not (Hashtbl.mem rt.deleted i || rt.hidden i) -> lookup_obj rt.from i
+      | _ -> Null
 
 (* When we encounter a ToParseFromObjectStream, we:
 a) Find all the ToParseFromObjectStream objects in the PDF with the same stream
@@ -406,6 +431,7 @@ and parse_delayed_object_stream themap objnum streamobjnum pdf objstreamparser =
 no-op. Keys are gathered first, because resolution alters the table. Order is
 as for [pdfobjmap_bindings]. *)
 let resolve_all_delayed_object_streams pdf =
+  no_read_through "resolve_all_delayed_object_streams" pdf;
   let r = ref [] in
     Hashtbl.iter
       (fun k v ->
@@ -457,12 +483,17 @@ let rec direct pdf = function
              parse_delayed_object_stream
                themap i streamobjnum pdf objstreamparser
       with
-        Not_found -> Null
+        Not_found ->
+          (* As lookup_obj, for a read-through copy. *)
+          match pdf.objects.read_through with
+          | Some rt when not (Hashtbl.mem rt.deleted i || rt.hidden i) -> direct rt.from (Indirect i)
+          | _ -> Null
       end
   | obj -> obj
 
 (* Iterate over a stream. *)
 let iter_stream f pdf =
+  no_read_through "iter_stream" pdf;
   let rec iter_stream_inner f i = function
     | ({contents = ParsedAlreadyDecrypted (Stream _ as stream)}
     | {contents = Parsed (Stream _ as stream)}), _ -> f stream
@@ -863,7 +894,8 @@ let objects_of_list parse l =
      pdfobjects = !map;
      maxobjnum = !maxobj;
      object_stream_ids = null_hash ();
-     log = []}
+     log = [];
+     read_through = None}
 
 (* Find the page reference numbers, given the top level node of the page tree *)
 let rec page_reference_numbers_inner pdf pages_node node_number =
@@ -1137,6 +1169,55 @@ let remove_unreferenced ?(nullify_deleted_pages = true) pdf =
       objiter (fun n _ -> if not (refset_mem n !found) then Hashtbl.add toremove n ()) pdf;
       Hashtbl.iter (fun k _ -> removeobj pdf k) toremove
 
+(* Make a read-through copy of [from]: an empty document whose lookups find the
+objects of [from], until the copy deletes, hides or replaces them. New objects
+are numbered above all of those in [from]. [from] must not be altered while
+the copy is in use. The copy must be detached before anything which works on
+every object (objiter etc.) is used on it. *)
+let read_through_copy from =
+  let pdf = empty () in
+    pdf.objects.maxobjnum <- from.objects.maxobjnum;
+    pdf.objects.read_through <-
+      Some {from; deleted = Hashtbl.create 1024; hidden = (fun _ -> false)};
+    pdf
+
+(* Hide objects of the original from a read-through copy: lookups of any
+number for which [p] is true, and which the copy does not itself hold, are
+null. *)
+let hide pdf p =
+  match pdf.objects.read_through with
+  | Some rt -> rt.hidden <- (let h = rt.hidden in fun i -> h i || p i)
+  | None -> raise (PDFError "hide: not a read-through copy")
+
+(* Make a read-through copy an ordinary document holding exactly the objects
+reachable from its root and trailer dictionary: its own, and copies of those
+of the original. The result is that of [remove_unreferenced
+~nullify_deleted_pages:false] on a full copy. maxobjnum is not lowered, so that
+a reference to an object which was deleted or hidden stays null. *)
+let detach pdf =
+  match pdf.objects.read_through with
+  | None -> ()
+  | Some rt ->
+      let found = ref (refset_empty ()) in
+        referenced [] [] pdf found pdf.root (Parsed (lookup_obj pdf pdf.root));
+        referenced [] [] pdf found 0 (Parsed pdf.trailerdict);
+        found := refset_add pdf.root !found;
+        let own = pdf.objects.pdfobjects in
+        let table = pdfobjmap_empty () in
+          Hashtbl.iter
+            (fun n () ->
+               match Hashtbl.find_opt own n with
+               | Some v -> Hashtbl.replace table n v
+               | None ->
+                   if not (Hashtbl.mem rt.deleted n || rt.hidden n) then
+                     let obj = lookup_obj rt.from n in
+                       (* lookup_obj gives null for a missing object, too. *)
+                       if Hashtbl.mem rt.from.objects.pdfobjects n then
+                         Hashtbl.replace table n (ref (Parsed obj), 0))
+            !found;
+          pdf.objects.pdfobjects <- table;
+          pdf.objects.read_through <- None
+
 (* Objects referenced from a given one. *)
 let objects_referenced no_follow_entries no_follow_contains pdf pdfobject =
   let set = ref (refset_empty ()) in
@@ -1297,7 +1378,8 @@ let deep_copy from =
       parse = from.objects.parse;
       pdfobjects = deep_copy_pdfobjects from from.objects.pdfobjects;
       object_stream_ids = Hashtbl.copy from.objects.object_stream_ids;
-      log = from.objects.log};
+      log = from.objects.log;
+      read_through = None};
    trailerdict = from.trailerdict;
    was_linearized = from.was_linearized;
    saved_encryption = from.saved_encryption;

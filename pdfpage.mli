@@ -82,7 +82,8 @@ val change_pages :
 same page object numbers, so bookmarks etc still work. Also modifies bookmarks
 so only those in the range are kept, and other ancillary structures. If
 [retain_numbering] is true, page numbers are kept from the original. If
-[process_struct_tree] is true, the structure tree is trimmed. *)
+[process_struct_tree] is true, the structure tree is trimmed. The result holds
+only the objects reachable from its root and trailer dictionary. *)
 val pdf_of_pages : ?retain_numbering:bool -> ?process_struct_tree:bool -> Pdf.t -> int list -> Pdf.t
 
 (** [pdf_of_pages_prepare basepdf] returns a function which behaves as

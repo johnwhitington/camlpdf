@@ -63,8 +63,13 @@ let new_dests pdf pdfs =
       pdfs
   in
     if dests = [] then None else
+      (* One entry per name. If two files use the same name, the first is kept,
+      as a lookup in the files concatenated would find. *)
       let new_dests =
-        Pdf.Dictionary (flatten dests)
+        fold_left
+          (fun d (k, v) -> match Pdf.lookup_immediate k d with Some _ -> d | None -> Pdf.add_dict_entry d k v)
+          (Pdf.Dictionary [])
+          (flatten dests)
       in
         Some (Pdf.addobj pdf new_dests)
 
@@ -333,11 +338,10 @@ let apply_namechanges_to_destination_nametree pdf changes =
     | Some (Pdf.Dictionary d) -> 
         begin match lookup "/Dests" d with
         | Some (Pdf.Dictionary d) ->
-            (* If direct, update it in place, and rewrite the kids *)
-            rewrite_kids (Pdf.Dictionary d);
-            let newdest = rewrite (Pdf.Dictionary d) in
-            let newcatalog = Pdf.add_dict_entry catalog "/Dests" newdest in
-            Pdf.addobj_given_num pdf (pdf.Pdf.root, newcatalog)
+            (* If direct, replace it in the /Names dictionary (not in the
+            catalog, where /Dests is the PDF 1.1 kind). [rewrite] rewrites the
+            kids too. *)
+            Pdf.replace_chain pdf ["/Root"; "/Names"; "/Dests"] (rewrite (Pdf.Dictionary d))
         | Some (Pdf.Indirect i) ->
             (* If indirect, just begin *)
             Pdf.addobj_given_num pdf (i, rewrite (Pdf.direct pdf (Pdf.Indirect i)))

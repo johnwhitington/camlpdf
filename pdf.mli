@@ -26,8 +26,6 @@ type pdfobject =
 
 (** {2 The Object map} *)
 
-(** You should not expect to manipulate these types and functions directly. *)
-
 (** This type represents a possibly-parsed, possibly-decrypted, possibly-read-from-an-object-stream object. *)
 type objectdata =
   (* Not from an object stream, fully parsed, not necessarily decrypted yet *)
@@ -54,20 +52,6 @@ val pdfobjmap_find : pdfobjmap_key -> pdfobjmap -> objectdata ref * int
 (** Objects may be marked as Altered or Deleted to aid with incremental update. *)
 type event = Altered | Deleted
 
-(** The objects. Again, you won't normally manipulate this directly.
-[maxobjnum] is the biggest object number seen yet. [parse] is a function to
-parse a non-object stream object given its object number, [pdfobjects] is the
-object map itself. [object_stream_ids] is a hash table of (object number,
-was-stored-in-object-stream-number) pairs, which is used to reconstruct stream
-objects when preserving them upon write. [log] is the log of events used when
-writing with incremental update. *)
-type pdfobjects =
-  {mutable maxobjnum : int;
-   mutable parse : (pdfobjmap_key -> pdfobject) option;
-   mutable pdfobjects : pdfobjmap;
-   mutable object_stream_ids : (int, int) Hashtbl.t;
-   mutable log : (int * event) list}
-
 (** {2 The PDF document} *)
 
 type saved_encryption =
@@ -85,9 +69,31 @@ type deferred_encryption =
    keylength : int;
    r : int}
 
+(** The objects. [maxobjnum] is the biggest object number seen yet. [parse] is
+    a function to parse a non-object stream object given its object number,
+    [pdfobjects] is the object map itself. [object_stream_ids] is a hash table
+    of (object number, was-stored-in-object-stream-number) pairs, which is used
+    to reconstruct stream objects when preserving them upon write. [log] is the
+    log of events used when writing with incremental update. [read_through] is
+    set only in a read-through copy (see [read_through_copy]). *)
+type pdfobjects =
+  {mutable maxobjnum : int;
+   mutable parse : (pdfobjmap_key -> pdfobject) option;
+   mutable pdfobjects : pdfobjmap;
+   mutable object_stream_ids : (int, int) Hashtbl.t;
+   mutable log : (int * event) list;
+   mutable read_through : read_through option}
+
+(** A read-through copy's link to the document it reads through to. See
+[read_through_copy]. *)
+and read_through =
+  {from : t;
+   deleted : (int, unit) Hashtbl.t;
+   mutable hidden : int -> bool}
+
 (** A Pdf document. Major and minor version numbers, object number of root, the
 objects objects and the trailer dictionary as a [Dictionary] [pdfobject]. *)
-type t =
+and t =
   {mutable major : int;
    mutable minor : int;
    mutable root : int;
@@ -257,6 +263,27 @@ val objselect : (pdfobject -> bool) -> t -> int list
     for example in the output of [Pdfpage.pdf_of_pages], which has already
     removed them. *)
 val remove_unreferenced : ?nullify_deleted_pages:bool -> t -> unit
+
+(** {2 Read-through copies} *)
+
+(** [read_through_copy from] makes an empty document whose lookups find the
+objects of [from], except those it deletes, hides, or holds itself. It is a
+cheap way to make a document which changes only a little of [from]. New objects
+are numbered above all those of [from]. [from] must not be altered while the
+copy is in use. Functions which work on every object of a document (such as
+[objiter], [objselfmap] and [remove_unreferenced]) raise [PDFError] on a
+read-through copy: [detach] it first. *)
+val read_through_copy : t -> t
+
+(** [hide pdf p] makes lookups in the read-through copy [pdf] of any object
+number for which [p] is true null, unless [pdf] holds that object itself. *)
+val hide : t -> (int -> bool) -> unit
+
+(** Make a read-through copy an ordinary document, holding exactly the objects
+reachable from its root and trailer dictionary: its own, and copies of those of
+the original. A reference to an object which was deleted or hidden remains
+null. Does nothing to a document which is not a read-through copy. *)
+val detach : t -> unit
 
 (** {2 Miscellaneous} *)
 

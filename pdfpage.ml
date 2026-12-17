@@ -1208,6 +1208,20 @@ let pdf_of_pages_prepare ?(retain_numbering = false) ?(process_struct_tree = fal
   in
   let all_marks_array = Array.of_list all_marks in
   let trim_info = if process_struct_tree then Some (Pdfst.trim_structure_tree_prepare basepdf) else None in
+  (* The objects which step 2 below removes from the old page tree: those
+  with /Type /Pages, and those with /Type /Page not in the range. *)
+  let pages_nodes = Hashtbl.create 256 and page_objects = Hashtbl.create 1024 in
+    Pdf.objiter
+      (fun i o ->
+         match o with
+         | Pdf.Dictionary d ->
+             begin match lookup "/Type" d with
+             | Some (Pdf.Name ("/Pages")) -> Hashtbl.replace pages_nodes i ()
+             | Some (Pdf.Name ("/Page")) -> Hashtbl.replace page_objects i ()
+             | _ -> ()
+             end
+         | _ -> ())
+      basepdf;
   fun range ->
   if range = [] then raise (Pdf.PDFError "pdf_of_pages: cannot build PDF with no pages") else
   let page_labels =
@@ -1255,8 +1269,10 @@ let pdf_of_pages_prepare ?(retain_numbering = false) ?(process_struct_tree = fal
       done;
       !got @ r
   in
-    let pdf = Pdf.empty () in
-      Pdf.objiter (fun k v -> ignore (Pdf.addobj_given_num pdf (k, v))) basepdf;
+    (* A read-through copy: it holds only what is changed or added below, and
+    finds everything else in basepdf. It is detached at the end, keeping only
+    the objects reachable from the new document. *)
+    let pdf = Pdf.read_through_copy basepdf in
       let page_numbers = refnums in
         let pdf =
           {pdf with
@@ -1306,18 +1322,12 @@ let pdf_of_pages_prepare ?(retain_numbering = false) ?(process_struct_tree = fal
             removing unreferenced objects from the result with
             ~nullify_deleted_pages:false. *)
             let objnumbers_set = hashset_of_list objnumbers in
-            Pdf.objiter
-              (fun i o ->
-                match o with
-                | Pdf.Dictionary d ->
-                    begin match lookup "/Type" d with
-                    | Some (Pdf.Name ("/Pages")) -> Pdf.removeobj pdf i
-                    | Some (Pdf.Name ("/Page")) ->
-                        if not (Hashtbl.mem objnumbers_set i) then Pdf.removeobj pdf i
-                    | _ -> ()
-                    end
-                | _ -> ())
-              pdf;
+            (* In the read-through copy, the objects to remove (found by
+            pdf_of_pages_prepare) are hidden, rather than removed one by one. *)
+            Pdf.hide pdf
+              (fun i ->
+                 Hashtbl.mem pages_nodes i ||
+                 Hashtbl.mem page_objects i && not (Hashtbl.mem objnumbers_set i));
               (* Now, add the new page tree, with root at the same object
               number, and finish *)
               let new_pagetree = pdf_of_pages_build_pagetree thetree objnumbers pdf in
@@ -1330,6 +1340,7 @@ let pdf_of_pages_prepare ?(retain_numbering = false) ?(process_struct_tree = fal
                     fixup_destinations pdf;
                     (* Because this is a new pass.... *)
                     begin try fixup_duplicate_annots pdf with e -> Printf.eprintf "warning: fixup_duplicate_annots %s\n" (Printexc.to_string e) end;
+                    Pdf.detach pdf;
                     pdf
 
 let pdf_of_pages ?retain_numbering ?process_struct_tree basepdf range =
