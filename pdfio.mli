@@ -15,10 +15,10 @@ type bytes
 - [input_char ()] returns None if end of input, or the next byte of the input as a character.
 - [input_byte ()] returns the next byte as an integer, or [Pdfio.no_more] in case of end of input. 
 - [in_channel_length] is the length of the channel.
-- [set_offset] shifts the channel so positions run from offset to channel_length + offset - 1 instead of 0 to channel_length - 1.
+- [set_offset o] shifts the input so that the byte at physical position [o] is at position 0: [pos_in] returns the physical position minus [o], and [seek_in p] goes to physical position [p + o]. It has an effect only the first time it is called with a non-zero offset. [in_channel_length] is not changed.
 - [caml_channel] is the underlying OCaml channel (if any) of the input.
 - [source] is a string used to indicate the original source of the data, for debugging purposes.
-- [input_bytes b o l] reads [l] bytes into [b] starting at offset [o], advancing the position by [l]. It behaves as [l] calls to [input_byte], except that an input based on an OCaml channel raises [End_of_file] if the input runs out. Inputs not based on channels give 255 for each byte past the end of input. Raises [Invalid_argument] if [o] and [l] do not describe a valid range of [b].
+- [input_bytes b o l] reads [l] bytes into [b] starting at offset [o], advancing the position by [l]. It behaves as [l] calls to [input_byte], except that it raises [End_of_file] if the input runs out. Raises [Invalid_argument] if [o] and [l] do not describe a valid range of [b].
 - [rewind ()] moves back one position. It behaves as [seek_in (pos_in () - 1)], but is faster.
 
 *)
@@ -155,10 +155,12 @@ val bset : bytes -> int -> int -> unit
 (** Like [bset] but with no range checking *)
 val bset_unsafe : bytes -> int -> int -> unit
 
-(** [setinit i s o l] sets s o...o + l - 1 from the input *)
+(** [setinit i s o l] sets s o...o + l - 1 from the input. Raises [End_of_file]
+if the input ends first. *)
 val setinit : input -> bytes -> int -> int -> unit
 
-(** [setinit_string i s o l] sets s o...o + l - 1 from the input *)
+(** [setinit_string i s o l] sets s o...o + l - 1 from the input. Raises
+[End_of_file] if the input ends first. *)
 val setinit_string : input -> caml_bytes -> int -> int -> unit
 
 (** [bytes_of_input i o l] gives a [bytes] with s o...o + l - 1 from the input *)

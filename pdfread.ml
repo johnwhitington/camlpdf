@@ -634,32 +634,36 @@ let skip_stream_beginning i =
   | '\010' -> () (* Just LF *)
   | _ -> rewind i (* No padding. *)
 
-(* Return position of first character for endstream sequence, or last character
-of file if none exists. *)
-let rec find_endstream i =
-  let rec match_chunk s n i =
-      n = String.length s
-    ||
-      match i.input_char () with
-      | None -> false
-      | Some c when c = s.[n] -> match_chunk s (n + 1) i
-      | Some _ -> false
+(* Return position of first character for endstream sequence, or end of file if
+none exists, and move to that position. The sequence is "endstream" preceded by
+CRLF, LF, CR or nothing. Each form ends with "endstream", so we look for that,
+testing the rest of the word only at an 'e', and then take in any line ending
+just before it (but not before the starting position). The end of file is
+detected by a failed read rather than by comparing the position with
+[in_channel_length], since positions are shifted when the PDF header is preceded
+by other bytes (see [set_offset]). *)
+let find_endstream i =
+  let rec matches_rest n =
+    n = 9 || (i.input_byte () = int_of_char "endstream".[n] && matches_rest (n + 1))
   in
-    let match_chunk s i =
-      let pos = i.pos_in () in
-        let r = match_chunk s 0 i in
-          i.seek_in pos;
-          r
-    in
-      if
-        match_chunk "endstream" i || match_chunk "\nendstream" i ||
-        match_chunk "\r\nendstream" i || match_chunk "\rendstream" i
-      then
-        i.pos_in ()
-      else
-        (if i.pos_in () = i.in_channel_length
-           then i.pos_in ()
-           else (nudge i; find_endstream i))
+  (* prev2 and prev1 are the two bytes before position p, or no_more if
+  before the start. *)
+  let rec search prev2 prev1 =
+    let p = i.pos_in () in
+      match i.input_byte () with
+      | b when b = Pdfio.no_more -> i.seek_in p; p
+      | 101 (* 'e' *) when matches_rest 1 ->
+          let r =
+            if prev2 = 13 && prev1 = 10 then p - 2
+            else if prev1 = 10 || prev1 = 13 then p - 1
+            else p
+          in
+            i.seek_in r;
+            r
+      | 101 -> i.seek_in (p + 1); search prev1 101
+      | b -> search prev1 b
+  in
+    search Pdfio.no_more Pdfio.no_more
 
 let lex_malformed_stream_data i =
   try

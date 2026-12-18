@@ -315,24 +315,30 @@ let input_of_channel ?(source = "channel") ch =
   let buf = Bytes.create bufsize in
   let buf_start = ref 0 and buf_len = ref 0 in
   let pos = ref (pos_in ch) in
-  let refill p =
-    seek_in ch p;
+  let fill q =
+    seek_in ch q;
     let n = input ch buf 0 bufsize in
-      buf_start := p;
-      buf_len := n;
-      n > 0
+      buf_start := q;
+      buf_len := n
+  in
+  let in_buffer p = p >= !buf_start && p < !buf_start + !buf_len in
+  (* Fill the buffer so that it holds p, if p is in the file. Normally the
+     buffer starts at p. But if p is just behind the buffer, the reader is
+     probably walking backwards (e.g. Pdfread.find_eof), so the buffer is made to
+     end a little after p instead, leaving room for short forward reads. Without
+     this, each backward step would cost a seek and a whole read. *)
+  let refill p =
+    if p < !buf_start && p >= !buf_start - bufsize then
+      fill (max 0 (p - (bufsize - 4096)));
+    if not (in_buffer p) then fill p;
+    in_buffer p
   in
   let input_byte () =
     let p = !pos in
-      if p >= !buf_start && p < !buf_start + !buf_len then
+      if in_buffer p || refill p then
         begin
           pos := p + 1;
           Char.code (Bytes.get buf (p - !buf_start))
-        end
-      else if refill p then
-        begin
-          pos := p + 1;
-          Char.code (Bytes.get buf 0)
         end
       else
         no_more
@@ -415,15 +421,12 @@ let input_of_stream ?(source = "bytes") s =
          source = source;
          input_bytes =
            (fun b o l ->
-              (* As if by l calls to input_int: positions outside the data
-                 give no_more, stored as 255. *)
+              (* As if by l calls to input_int, but raising End_of_file if
+                 the data runs out, as really_input does for a channel. *)
               check_range "Pdfio.input_bytes" b o l;
-              let first = max 0 s.pos and last = min ssize (s.pos + l) in
-                if first > s.pos || last < s.pos + l then
-                  for x = o to o + l - 1 do bset_unsafe b x no_more done;
-                if last > first then
-                  blit_bytes !(s.data) first b (o + first - s.pos) (last - first);
-                s.pos <- s.pos + l);
+              if s.pos < 0 || s.pos > ssize - l then raise End_of_file;
+              blit_bytes !(s.data) s.pos b o l;
+              s.pos <- s.pos + l);
          rewind =
            (fun () -> s.pos <- s.pos - 1)}
 
@@ -434,6 +437,7 @@ let input_of_bytes ?(source = "bytes") b =
 (* Create input functions from a string *)
 let input_of_string ?(source = "string") s =
  let pos = ref 0 in
+ let offset = ref 0 in
    let input_char () =
      if !pos < 0 then failwith "string input_char: attempt to be before beginning" else
      if !pos > String.length s - 1
@@ -449,9 +453,12 @@ let input_of_string ?(source = "string") s =
          end
    in
      {pos_in =
-        (fun () -> !pos);
+        (fun () -> !pos - !offset);
       seek_in =
-        (fun p -> if p < 0 then failwith "string seek_in: seek before beginning"; pos := p);
+        (fun p ->
+           let p = p + !offset in
+             if p < 0 then failwith "string seek_in: seek before beginning";
+             pos := p);
       input_char =
         (fun () -> input_char ());
       input_byte =
@@ -471,7 +478,7 @@ let input_of_string ?(source = "string") s =
       in_channel_length =
         String.length s;
       set_offset =
-        (fun _ -> ());
+        (fun o -> if !offset = 0 then offset := o);
       caml_channel =
         None;
       source =
@@ -482,10 +489,9 @@ let input_of_string ?(source = "string") s =
            if l > 0 then
              begin
                if !pos < 0 then failwith "string input_bytes: attempt to be before beginning";
-               let avail = max 0 (min l (String.length s - !pos)) in
-                 if avail > 0 then blit_string_to_bytes s !pos b o' avail;
-                 for x = o' + avail to o' + l - 1 do bset_unsafe b x no_more done;
-                 pos := !pos + l
+               if !pos > String.length s - l then raise End_of_file;
+               blit_string_to_bytes s !pos b o' l;
+               pos := !pos + l
              end);
       rewind =
         (fun () ->
