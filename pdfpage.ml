@@ -1194,6 +1194,45 @@ let replace_inherit pdf objnumbers =
          replace_inherit objnum "/Resources")
     objnumbers
 
+(* A signature reference dictionary's /Data names the object which a FieldMDP
+check analyses: usually the document catalog, often of an earlier revision. No
+signature remains valid in a document built from some of the pages, and keeping
+/Data would bring that whole earlier document, structure tree and all, into
+each one. So pdf_of_pages leaves it out. Given an object, return it without
+any such /Data entry, if it had one: as a signature reference itself, or in the
+/Reference array of a signature dictionary, itself perhaps the direct /V of a
+signature field. *)
+let is_sigref d =
+  List.mem_assoc "/Data" d &&
+  (List.mem_assoc "/TransformMethod" d || lookup "/Type" d = Some (Pdf.Name "/SigRef"))
+
+let sig_without_data d =
+  match lookup "/Reference" d with
+  | Some (Pdf.Array a) when List.exists (function Pdf.Dictionary r -> is_sigref r | _ -> false) a ->
+      let a' =
+        map
+          (function Pdf.Dictionary r when is_sigref r -> Pdf.Dictionary (List.remove_assoc "/Data" r) | x -> x)
+          a
+      in
+        Some (Pdf.add_dict_entry (Pdf.Dictionary d) "/Reference" (Pdf.Array a'))
+  | _ -> None
+
+let without_signature_data = function
+  | Pdf.Dictionary d when is_sigref d -> Some (Pdf.Dictionary (List.remove_assoc "/Data" d))
+  | Pdf.Dictionary d ->
+      begin match sig_without_data d with
+      | Some _ as r -> r
+      | None ->
+          match lookup "/V" d with
+          | Some (Pdf.Dictionary v) ->
+              begin match sig_without_data v with
+              | Some v' -> Some (Pdf.add_dict_entry (Pdf.Dictionary d) "/V" v')
+              | None -> None
+              end
+          | _ -> None
+      end
+  | _ -> None
+
 (* Everything about basepdf which does not depend upon the range is calculated
 once, here, so that many PDFs may be made from one basepdf (for example, when
 splitting) without reading its bookmarks, page labels and page tree each time.
@@ -1211,6 +1250,7 @@ let pdf_of_pages_prepare ?(retain_numbering = false) ?(process_struct_tree = fal
   (* The objects which step 2 below removes from the old page tree: those
   with /Type /Pages, and those with /Type /Page not in the range. *)
   let pages_nodes = Hashtbl.create 256 and page_objects = Hashtbl.create 1024 in
+  let signature_changes = ref [] in
     Pdf.objiter
       (fun i o ->
          match o with
@@ -1218,7 +1258,10 @@ let pdf_of_pages_prepare ?(retain_numbering = false) ?(process_struct_tree = fal
              begin match lookup "/Type" d with
              | Some (Pdf.Name ("/Pages")) -> Hashtbl.replace pages_nodes i ()
              | Some (Pdf.Name ("/Page")) -> Hashtbl.replace page_objects i ()
-             | _ -> ()
+             | _ ->
+                 match without_signature_data o with
+                 | Some o' -> signature_changes := (i, o') :: !signature_changes
+                 | None -> ()
              end
          | _ -> ())
       basepdf;
@@ -1285,6 +1328,7 @@ let pdf_of_pages_prepare ?(retain_numbering = false) ?(process_struct_tree = fal
         in
           (*Printf.eprintf "----BEFORE trim_structure_tree\n";
           Pdfwrite.debug_whole_pdf pdf; *)
+          iter (fun (i, o) -> Pdf.addobj_given_num pdf (i, o)) !signature_changes;
           if process_struct_tree then Pdfst.trim_structure_tree ?info:trim_info pdf range;
           (*Printf.eprintf "----AFTER trim_structure_tree\n";
           Pdfwrite.debug_whole_pdf pdf; *)
