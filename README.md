@@ -77,3 +77,11 @@ The file [sha2.c](sha2.c) was written by Olivier Gay.
 here:
 
 [http://mmottl.github.io/ocaml-makefile/](http://mmottl.github.io/ocaml-makefile/)
+
+Sponsorship
+---
+
+CamlPDF is free to use under the LGPL with linking exception, including in
+commercial software. If it is useful to you, please consider
+[sponsoring its development](https://github.com/sponsors/johnwhitington) on
+GitHub.
