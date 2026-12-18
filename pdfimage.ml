@@ -22,10 +22,14 @@ let invert_bits s =
     bset s x (bget s x lxor 255)
   done
 
-let decode fs bpc image =
+(* Decode samples, given an array of floats. Returns the samples themselves if
+there is nothing to do, a decoded copy otherwise: [image] is never altered.
+[unit_range]: the components of the colour space range over [0, 1] (all but Lab
+and some ICC-based spaces), so that decoded values are clipped to it. *)
+let decode ?(unit_range = false) fs bpc image =
   (*i Printf.printf "decode, %i floats, BPC %i\n" (Array.length fs) bpc; i*)
   match Array.length fs with
-  | 0 -> ()
+  | 0 -> image
   | l when odd l -> raise (Pdf.PDFError "Bad /Decode")
   | l ->
       (* Check to see if it's the identity transform. If so, do nothing. *)
@@ -34,9 +38,16 @@ let decode fs bpc image =
           if fs.(x * 2) <> 0. || fs.(x * 2 + 1) <> 1. then clear ident
         done;
         (*i Printf.printf "ident: %b\n" !ident; i*)
-        if not !ident then
+        if !ident then image else
+          (* The decoded value is a colour component: when it ranges over [0, 1],
+             clip it and scale it back to a sample. *)
           let interpolate dmin dmax x =
-            int_of_float (dmin +. (float x *. (dmax -. dmin) /. (2.0 ** float bpc -. 1.)))
+            let maxval = 2.0 ** float bpc -. 1. in
+            let v = dmin +. (float x *. (dmax -. dmin) /. maxval) in
+            if unit_range then
+              int_of_float (Float.min 1. (Float.max 0. v) *. maxval +. 0.5)
+            else
+              int_of_float v
           in
             let functions =
               Array.init (l / 2) (function i -> interpolate (fs.(i * 2)) (fs.(i * 2 + 1)))
@@ -44,16 +55,20 @@ let decode fs bpc image =
               match bpc with
               | 1 ->
                  (* For now, just recognise [1 0] *)
-                 invert_bits image
-              | 2 -> (*iflprint "DECODE: 2 bit\n"; i*)()
-              | 4 -> (*iflprint "DECODE: 4 bit\n"; i*)()
+                 let image = copybytes image in
+                   invert_bits image;
+                   image
+              | 2 -> (*iflprint "DECODE: 2 bit\n"; i*) image
+              | 4 -> (*iflprint "DECODE: 4 bit\n"; i*) image
               | 8 ->
                   (*i flprint "DECODE: 8 bit\n";
                   print_floats fs; i*)
-                  for p = 0 to bytes_size image - 1 do
-                    bset image p ((functions.(p mod (l / 2))) (bget image p))
-                  done
-              | 16 -> (*i flprint "16 bit"; i*) ()
+                  let image = copybytes image in
+                    for p = 0 to bytes_size image - 1 do
+                      bset image p ((functions.(p mod (l / 2))) (bget image p))
+                    done;
+                    image
+              | 16 -> (*i flprint "16 bit"; i*) image
               | _ -> raise (Pdf.PDFError "Bad /Decode")
 
 let decode_defaults pdf resources entry image =
@@ -433,22 +448,14 @@ let bpc pdf dict =
   match Pdf.lookup_direct_orelse pdf "/BitsPerComponent" "/BPC" dict with
   | Some bpc -> Some bpc
   | None ->
-      match Pdf.lookup_direct pdf "/ImageMask" dict with
+      match Pdf.lookup_direct_orelse pdf "/ImageMask" "/IM" dict with
       | Some (Pdf.Boolean true) -> Some (Pdf.Integer 1)
       | _ -> None
 
-let get_raw_image pdf resources width height dict data =
-  try
-  let size = bytes_size data in
-  let colspace = colspace pdf dict resources in
-  let bpc = bpc pdf dict in
-    (*i flprint ("IMAGE SPACE:\n" ^ Pdfspace.string_of_colourspace colspace ^
-     * "\n"); i*)
-    read_raw_image size colspace bpc pdf resources width height dict data
-  with
-    e ->
-      (*i Pdf.log (Printf.sprintf ((Pdfwrite.string_of_pdf (Pdf.direct pdf dict)))); i*)
-      raise e 
+let get_raw_image pdf resources width height dict colspace data =
+  (*i flprint ("IMAGE SPACE:\n" ^ Pdfspace.string_of_colourspace colspace ^
+   * "\n"); i*)
+  read_raw_image (bytes_size data) colspace (bpc pdf dict) pdf resources width height dict data
 
 let get_image_24bpp pdf resources stream =
   (*i flprint "\n";
@@ -471,7 +478,7 @@ let get_image_24bpp pdf resources stream =
       | Some (Pdf.Integer x) -> x
       | _ -> raise (Pdf.PDFError "Malformed /Image height")
     in let bpc =
-      match Pdf.lookup_direct_orelse pdf "/BitsPerComponent" "/BPC" streamdict with
+      match bpc pdf streamdict with
       | Some (Pdf.Integer n) -> n
       | _ -> 0
     in
@@ -488,26 +495,33 @@ let get_image_24bpp pdf resources stream =
           in
             begin match Pdf.lookup_direct_orelse pdf "/Filter" "/F" dict with
             | None | Some (Pdf.Array []) ->
-                let raw = get_raw_image pdf resources width height dict s
-                in let decode_entry = Pdf.lookup_direct_orelse pdf "/Decode" "/D" dict in
-                  (* Printf.printf "Decode entry before decode_defaults %s\n"
-                  ((function None -> "None" | Some x -> (Pdfwrite.string_of_pdf
-                  x)) decode_entry); i*)
-                  let decode_entry = decode_defaults pdf resources decode_entry dict in
-                  (*i Printf.printf "Decode entry after decode_defaults %s\n"
-                  ((function None -> "None" | Some x -> (Pdfwrite.string_of_pdf
-                  x)) decode_entry); i*)
-                    let floats =
-                      match decode_entry with
-                      | Some (Pdf.Array elts) -> Array.of_list (map (Pdf.getnum pdf) elts)
-                      | None -> [||]
-                      | _ -> raise (Pdf.PDFError "Bad /Decode")
-                    in
-                      begin match raw with
-                      | Raw (_, _, _, data) -> if floats <> [||] then decode floats bpc data;
-                      | _ -> ()
-                      end;
-                      raw
+                let decode_entry = Pdf.lookup_direct_orelse pdf "/Decode" "/D" dict in
+                let decode_entry = decode_defaults pdf resources decode_entry dict in
+                let floats =
+                  match decode_entry with
+                  | Some (Pdf.Array elts) -> Array.of_list (map (Pdf.getnum pdf) elts)
+                  | None -> [||]
+                  | _ -> raise (Pdf.PDFError "Bad /Decode")
+                in
+                (* Decode the samples themselves, one function per component of the
+                   colour space, before their conversion to 24 bits per pixel (which
+                   changes the number of components, e.g. for DeviceCMYK). *)
+                let space = colspace pdf dict resources in
+                let s =
+                  match space with
+                  (* The samples are palette indices, not colour components. *)
+                  | Pdfspace.Indexed _ -> s
+                  | _ ->
+                      let unit_range =
+                        match space with
+                        | Pdfspace.Lab _ -> false
+                        | Pdfspace.ICCBased {Pdfspace.icc_range = r} ->
+                            Array.for_all (fun x -> x >= 0. && x <= 1.) r
+                        | _ -> true
+                      in
+                        decode ~unit_range floats bpc s
+                in
+                  get_raw_image pdf resources width height dict space s
             | Some (Pdf.Name ("/DCTDecode" | "/DCT"))
             | Some (Pdf.Array [Pdf.Name ("/DCTDecode" | "/DCT")]) -> JPEG (s, get_decode ())
             | Some (Pdf.Name "/JBIG2Decode")
