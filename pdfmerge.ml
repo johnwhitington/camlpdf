@@ -172,19 +172,17 @@ let merge_bookmarks changes pdfs ranges pdf =
       let rec pageobjectnumber_of_target t =
         let pagenumber_of_target_string s =
           (*Printf.printf "merge_bookmarks: found string %s in action\n" s;*)
-          (* Look up in /Dest name tree. Then /D is the destionation. Read it and recurse. *)
+          (* Look up in /Dest name tree. The value is either a destination
+          array or a dictionary whose /D is one; read_destination handles
+          both. Read it and recurse. *)
           begin match Hashtbl.find_opt dest_nametree s with
           | Some dest ->
-              begin match Pdf.lookup_direct pdf "/D" dest with
-              | Some dest ->
-                  let r = pageobjectnumber_of_target (Pdfdest.read_destination pdf dest) in
-                    (*Printf.printf "Is new page object number %i\n" r;*)
-                    begin match Hashtbl.find_opt changes_rev r with
-                    | Some old -> (*Printf.printf "Which was old page obj number %i\n" old;*) old
-                    | None -> r
-                    end
-              | None -> 0
-              end
+              let r = pageobjectnumber_of_target (Pdfdest.read_destination pdf dest) in
+                (*Printf.printf "Is new page object number %i\n" r;*)
+                begin match Hashtbl.find_opt changes_rev r with
+                | Some old -> (*Printf.printf "Which was old page obj number %i\n" old;*) old
+                | None -> r
+                end
           | None -> 0
           end
         in
