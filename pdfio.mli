@@ -122,6 +122,10 @@ type rawbytes =
 val raw_of_bytes : bytes -> rawbytes
 
 val bytes_of_raw : rawbytes -> bytes
+
+(* The contents as OCaml bytes, shared, if held that way: [None] for data too
+long for OCaml bytes. Do not alter the result. *)
+val caml_bytes_view : bytes -> caml_bytes option
 (**/**)
 
 (** Make bytes from a given size. Contents not initialized. *)

@@ -25,6 +25,12 @@ let bigarray_unsafe_get =
 let bigarray_unsafe_set =
   Bigarray.Array1.unsafe_set
 
+(* The contents as OCaml bytes, shared, if held that way. A bigarray is used
+only for data too long for OCaml bytes, so it could not be copied into them. *)
+let caml_bytes_view = function
+  | Short b -> Some b
+  | Long _ -> None
+
 (* Extract the raw bytes, without necessarily copying *)
 let raw_of_bytes = function
   | Short b ->
@@ -40,7 +46,7 @@ let bytes_of_raw b = Long b
 
 (* Make a stream of a given size. *)
 let mkbytes l =
-  if l <= (if test_bigarray then max_int else Sys.max_string_length)
+  if not test_bigarray && l <= Sys.max_string_length
     then Short (Bytes.create l)
     else Long (Bigarray.Array1.create Bigarray.int8_unsigned Bigarray.c_layout l)
 

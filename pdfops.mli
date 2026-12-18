@@ -114,7 +114,9 @@ dictionary. *)
 val parse_stream :
   Pdf.t -> Pdf.pdfobject -> Pdfio.bytes list -> t list
 
-(** Concatenate a list of bytes, padding with whitespace between. *)
+(** Concatenate a list of bytes, with a newline between each, as the content
+streams of a page are joined when parsed. A newline, rather than other
+whitespace, ends a comment running to the end of a stream. *)
 val concat_bytess : Pdfio.bytes list -> Pdfio.bytes
 
 (** Given a pdf document, resource dictionary and list of streams representing
@@ -126,6 +128,24 @@ val parse_operators :
 
 (** Flatten a list of operators to an uncompressed PDF stream. *)
 val stream_of_ops : t list -> Pdf.pdfobject
+
+(** [content_depth pdf resources content] gives the number of [q] operators in
+the page content streams [content] left unmatched by a later [Q], as a viewer
+would see it: a [Q] with no [q] to match is ignored. This is how many [Q]
+operators must follow the content to restore the graphics state. The result is
+[None] if the streams contain nothing but whitespace and comments. The streams
+are not altered. Raises [Pdf.PDFError] if the content cannot be parsed. *)
+val content_depth : Pdf.t -> Pdf.pdfobject -> Pdf.pdfobject list -> int option
+
+(** [remove_comments pdf resources content] removes comments from the content
+streams [content] (of a page, or a single form XObject or similar), returning
+the new list of streams. Where possible, each comment is cut out and everything
+else is left as it was: streams which contain no comments are returned as they
+are, and the others are replaced by new, uncompressed, streams with the same
+dictionary. Otherwise, the content is parsed and written as a single new stream,
+with the dictionary of the first. Raises [Pdf.PDFError] if the content cannot be
+parsed. *)
+val remove_comments : Pdf.t -> Pdf.pdfobject -> Pdf.pdfobject list -> Pdf.pdfobject list
 
 (** Make a string of a single operator (for debug purposes). *)
 val string_of_op : t -> string

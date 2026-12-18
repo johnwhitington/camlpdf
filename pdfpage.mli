@@ -107,16 +107,21 @@ val shortest_unused_prefix : Pdf.t -> string
     the prefix to any name used in any content streams. *)
 val add_prefix : Pdf.t -> string -> unit
 
-(** Calling [protect pdf] adds stack operators to a pre-ISO
-    content stream to ensure it is composeable. *)
+(** [protect ops] gives the [Q] operators needed after [ops] to close any [q]
+    operators left open, so that operators which follow run in the graphics
+    state in force before [ops]. A [Q] with no [q] to match is ignored, as
+    viewers ignore it. *)
 val protect : Pdfops.t list -> Pdfops.t list
 
-(** Add operators to the beginning of a page. If [fast] is set (default false),
-    don't check for mismatched stack operators. *)
+(** Add operators to the beginning of a page, in a new content stream. The
+    existing content is not read or altered. [fast] is ignored, and kept for
+    compatibility. *)
 val prepend_operators : Pdf.t -> Pdfops.t list -> ?fast:bool -> t -> t
 
-(** Add operators to the end of a page. If [fast] is set (default false),
-    don't check for mismatched stack operators. *)
+(** Add operators to the end of a page. Unless [fast] is set (default false),
+    the content is scanned for [q] operators left open, which need more [Q]s
+    (see {!Pdfops.content_depth}).  With [fast], it is assumed there are none.
+    *)
 val postpend_operators : Pdf.t -> Pdfops.t list -> ?fast:bool -> t -> t
 
 (** Return a page number given a destination. Supply [fastrefnums] from a

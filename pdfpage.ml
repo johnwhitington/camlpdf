@@ -1390,40 +1390,55 @@ let pdf_of_pages_prepare ?(retain_numbering = false) ?(process_struct_tree = fal
 let pdf_of_pages ?retain_numbering ?process_struct_tree basepdf range =
   pdf_of_pages_prepare ?retain_numbering ?process_struct_tree basepdf range
 
-let prepend_operators pdf ops ?(fast=false) page =
-  if fast then
-    {page with content =
-       Pdfops.stream_of_ops ops :: page.content}
-  else
-    let old_ops =
-      Pdfops.parse_operators pdf page.resources page.content
-    in
-      {page with content =
-        [Pdfops.stream_of_ops (ops @ old_ops)]}
+(* A stream of operators, with a newline at each end. Content streams are joined
+at token boundaries, and the newlines make sure of one even for a viewer which
+joins them byte for byte. *)
+let separate_stream_of_ops ops =
+  match Pdfops.stream_of_ops ops with
+  | Pdf.Stream {contents = (_, Pdf.Got data)} ->
+      let b = Pdfio.bytes_of_string ("\n" ^ Pdfio.string_of_bytes data ^ "\n") in
+        Pdf.Stream
+          (ref (Pdf.Dictionary [("/Length", Pdf.Integer (Pdfio.bytes_size b))], Pdf.Got b))
+  | s -> s
 
-(* Add stack operators to a content stream to ensure it is composeable. *)
+(* Operators at the start of the page come before everything, so nothing in the
+existing content can affect them, and it need not be read. *)
+let prepend_operators _ ops ?fast:_ page =
+  {page with content = separate_stream_of_ops ops :: page.content}
+
+(* The number of Q operators needed to close the q operators in a list. A Q with
+nothing to close is ignored, as viewers ignore it. *)
 let protect ops =
-  let qs = length (keep (eq Pdfops.Op_q) ops)
-  and bigqs = length (keep (eq Pdfops.Op_Q) ops) in
-  let deficit = if qs > bigqs then qs - bigqs else 0 in
-    if deficit <> 0 then Pdfe.log (Printf.sprintf "Q Deficit was nonzero. Fixing. %i\n" deficit);
-    many Pdfops.Op_Q deficit
+  let depth =
+    fold_left
+      (fun d op ->
+         match op with
+         | Pdfops.Op_q -> d + 1
+         | Pdfops.Op_Q -> if d > 0 then d - 1 else d
+         | _ -> d)
+      0 ops
+  in
+    if depth <> 0 then Pdfe.log (Printf.sprintf "Q Deficit was nonzero. Fixing. %i\n" depth);
+    many Pdfops.Op_Q depth
 
-(* We check for q/Q mismatches in existing section. *)
+(* The existing content is left as it is, between a new q and enough Qs to
+return the graphics state to what it was at the start of the page, which is
+where the new operators then begin. Unless [fast], we scan the content for
+unclosed q operators. *)
 let postpend_operators pdf ops ?(fast=false) page =
-  if fast then
-    {page with content =
-       page.content @ [Pdfops.stream_of_ops ([Pdfops.Op_q] @ ops @ [Pdfops.Op_Q])]}
-  else
-    let existing_ops = Pdfops.parse_operators pdf page.resources page.content in
-      if existing_ops = [] then
-        {page with content = [Pdfops.stream_of_ops ops]} (* avoid protecting the empty contents *)
-      else
-        let protected = protect existing_ops in
-        let beforeops = [Pdfops.Op_q] in
-        let afterops = protected @ [Pdfops.Op_Q] @ ops in
-          {page with content =
-             [Pdfops.stream_of_ops (beforeops @ existing_ops @ afterops)]}
+  let depth =
+    if fast then Some 0 else Pdfops.content_depth pdf page.resources page.content
+  in
+    match depth with
+    | None ->
+        (* The page has no content to protect from. *)
+        {page with content = [Pdfops.stream_of_ops ops]}
+    | Some depth ->
+        if depth <> 0 then Pdfe.log (Printf.sprintf "Q Deficit was nonzero. Fixing. %i\n" depth);
+        {page with content =
+           separate_stream_of_ops [Pdfops.Op_q]
+           :: page.content
+           @ [separate_stream_of_ops (many Pdfops.Op_Q depth @ [Pdfops.Op_Q] @ ops)]}
 
 (* Source of possible prefix strings. String is always copied. *)
 let next_string s =

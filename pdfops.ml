@@ -918,9 +918,12 @@ let rec parse_lexemes compatibility ls ops =
 (* Parse, given a list of streams. The contents of a single PDF page can be
 split over several streams, which must be concatenated at the lexeme level. *)
 
-(* Concatenate bytess, padding with whitespace *)
+(* Concatenate bytess, with a newline between. A stream border is whitespace,
+since no token may span it. A newline, rather than a space, also ends a comment
+which runs to the end of a stream, as Ghostscript, Apple's renderer and others
+do. (MuPDF, Poppler and pdf.js carry it on into the next stream.) *)
 let concat_bytess ss =
-  Pdfio.concat_bytes ~sep:(int_of_char ' ') ss
+  Pdfio.concat_bytes ~sep:(int_of_char '\n') ss
 
 (* Lex and parse a graphics stream. Each operator is parsed as soon as it and
 its operands have been lexed, so the lexemes of the whole stream, which take
@@ -976,6 +979,224 @@ let parse_operators pdf resources streams =
       streams
   in
     parse_stream pdf resources rawstreams
+
+(* Finding how deeply a page's content leaves the graphics state stack nested.
+
+To add operators to the end of a page, we wrap the existing content in q...Q.
+If the content leaves some q unmatched, we need more Qs to close them, else our
+operators would run in whatever state it left. Parsing the whole content to
+count them is slow, and the page must then be rewritten. Instead we scan the
+decoded bytes for q and Q tokens, building nothing.
+
+The scan must find exactly the q and Q operators the parser would. It mirrors
+the lexer for the common forms: comments, names, numbers in the forms
+Pdfread.lex_number reads directly, literal and hexadecimal strings,
+dictionaries, arrays and keywords, with inline images read by the parser's own
+lex_inline_image. Anything else (an unusual number, an octal escape which
+might be out of range, a keyword inside a dictionary, a stray character, a
+string or inline image running off the end of a stream and so on) raises
+[Unsure], and we parse the content after all. So the answer is always the
+parser's, except that operands are not checked: content which the parser
+rejects for a malformed operator still gets an answer. *)
+exception Unsure
+
+(* 0 for regular characters, 1 for whitespace, 2 for delimiters *)
+let char_class =
+  Array.init 256
+    (fun c ->
+       let c = Char.chr c in
+         if Pdf.is_whitespace c then 1 else if Pdf.is_delimiter c then 2 else 0)
+
+let max_int_digits = String.length (string_of_int max_int) - 1
+
+let max_real_digits = min 15 max_int_digits
+
+(* The position of the first whitespace or delimiter at or after i. *)
+let rec skip_regular b n i =
+  if i < n && char_class.(Char.code (Bytes.get b i)) = 0
+    then skip_regular b n (i + 1)
+    else i
+
+(* Skip digits from i, counting them on from d, up to lim in total. Returns the
+position and count. *)
+let rec skip_digits b n i d lim =
+  if i < n && d < lim && (match Bytes.get b i with '0'..'9' -> true | _ -> false)
+    then skip_digits b n (i + 1) (d + 1) lim
+    else (i, d)
+
+let ends_token b n i =
+  i >= n || char_class.(Char.code (Bytes.get b i)) > 0
+
+let is_hex = function '0'..'9' | 'a'..'f' | 'A'..'F' -> true | _ -> false
+
+let is_octal = function '0'..'7' -> true | _ -> false
+
+(* Scan one decoded stream, updating the depth, whether any token has been seen,
+the dictionary nesting, and whether operands have been read since the last
+operator. The parser reads q or Q as an operator only with no operands before
+it: otherwise the whole is an unknown operator. [comment] is called with the
+start and end of each comment. A comment ends at the end of its stream, since
+the parser joins streams with a newline. *)
+let scan_stream_depth pdf resources data b depth seen dictdepth operands comment =
+  let n = Bytes.length b in
+  let i = ref 0 in
+    while !i < n do
+      let c = Bytes.get b !i in
+        if char_class.(Char.code c) = 1 then incr i
+        else if c = '%' then
+          begin
+            let start = !i in
+              while !i < n && Bytes.get b !i <> '\n' && Bytes.get b !i <> '\r' do incr i done;
+              comment start !i
+          end
+        else
+          begin
+            seen := true;
+            match c with
+            | 'q' when !dictdepth = 0 && ends_token b n (!i + 1) ->
+                if not !operands then incr depth;
+                operands := false;
+                incr i
+            | 'Q' when !dictdepth = 0 && ends_token b n (!i + 1) ->
+                if not !operands && !depth > 0 then decr depth;
+                operands := false;
+                incr i
+            | '/' ->
+                operands := true;
+                i := skip_regular b n (!i + 1)
+            | '-' | '.' | '0'..'9' ->
+                (* As Pdfread.lex_number, without making the number. *)
+                operands := true;
+                let p = if c = '-' then !i + 1 else !i in
+                let p, d = skip_digits b n p 0 max_int_digits in
+                  if p < n && Bytes.get b p = '.' then
+                    let p, d' = skip_digits b n (p + 1) d max_real_digits in
+                      if d' > 0 && d <= max_real_digits && ends_token b n p
+                        then i := p
+                        else raise Unsure
+                  else if d > 0 && ends_token b n p then i := p
+                  else raise Unsure
+            | 'A'..'Z' | 'a'..'z' | '\'' | '"' ->
+                let start = !i in
+                  i := skip_regular b n start;
+                  begin match Bytes.sub_string b start (!i - start) with
+                  | "BI" ->
+                      if !dictdepth > 0 then raise Unsure;
+                      operands := false;
+                      let input = Pdfio.input_of_bytes data in
+                        input.Pdfio.seek_in !i;
+                        begin match lex_inline_image pdf resources input with
+                        | _ -> i := input.Pdfio.pos_in ()
+                        | exception _ -> raise Unsure
+                        end
+                  | "ID" | "EI" -> raise Unsure
+                  | "true" | "false" -> operands := true
+                  | "null" when !dictdepth > 0 -> ()
+                  (* Any other keyword, "null" included, is read as an
+                  operator, which ends its section. *)
+                  | _ -> if !dictdepth > 0 then raise Unsure else operands := false
+                  end
+            | '(' ->
+                (* As Pdfread.lex_string, without making the string. *)
+                operands := true;
+                incr i;
+                let parens = ref 1 in
+                  while !parens > 0 do
+                    if !i >= n then raise Unsure;
+                    begin match Bytes.get b !i with
+                    | '(' -> incr parens
+                    | ')' -> decr parens
+                    | '\\' ->
+                        incr i;
+                        if !i >= n then raise Unsure;
+                        (* Three octal digits from \400 make a character over
+                        255, which the parser rejects. *)
+                        if (match Bytes.get b !i with '4'..'7' -> true | _ -> false)
+                           && !i + 2 < n
+                           && is_octal (Bytes.get b (!i + 1))
+                           && is_octal (Bytes.get b (!i + 2))
+                        then raise Unsure
+                    | _ -> ()
+                    end;
+                    incr i
+                  done
+            | '<' ->
+                operands := true;
+                if !i + 1 < n && Bytes.get b (!i + 1) = '<' then
+                  begin incr dictdepth; i := !i + 2 end
+                else
+                  begin
+                    (* As Pdfread.lex_hexstring: hex digits and whitespace up to
+                    '>' or the end of the stream. *)
+                    incr i;
+                    let fini = ref false in
+                      while not !fini do
+                        if !i >= n then fini := true else
+                          let c = Bytes.get b !i in
+                            if c = '>' then begin incr i; fini := true end
+                            else if is_hex c || Pdf.is_whitespace c then incr i
+                            else raise Unsure
+                      done
+                  end
+            | '>' ->
+                if !dictdepth > 0 && !i + 1 < n && Bytes.get b (!i + 1) = '>'
+                  then begin decr dictdepth; i := !i + 2 end
+                  else raise Unsure
+            | '[' | ']' -> operands := true; incr i
+            | _ -> raise Unsure
+          end
+    done
+
+(* Decode copies of the streams, so the originals are left as they are. *)
+let decoded_copies pdf streams =
+  map
+    (fun c ->
+       let c =
+         match Pdf.direct pdf c with
+         | Pdf.Stream r -> Pdf.Stream (ref !r)
+         | x -> x
+       in
+         Pdfcodec.decode_pdfstream pdf c;
+         Pdf.bigarray_of_stream c)
+    streams
+
+(* The depth of a list of operators. A Q with nothing to close is ignored, as
+viewers ignore it. *)
+let depth_of_ops ops =
+  fold_left
+    (fun d op ->
+       match op with
+       | Op_q -> d + 1
+       | Op_Q -> if d > 0 then d - 1 else d
+       | _ -> d)
+    0 ops
+
+(* Scan the decoded streams of some content as one, as the parser would see
+them, calling [comment] with the stream number, start and end of each
+comment. Returns whether any token was seen, the depth, and the contents of
+the streams as OCaml bytes. *)
+let scan_content pdf resources data comment =
+  let views =
+    map (fun d -> match Pdfio.caml_bytes_view d with Some b -> b | None -> raise Unsure) data
+  in
+  let depth = ref 0 and seen = ref false and dictdepth = ref 0
+  and operands = ref false in
+    List.iteri
+      (fun k (d, b) ->
+         scan_stream_depth pdf resources d b depth seen dictdepth operands (comment k))
+      (combine data views);
+    if !dictdepth <> 0 then raise Unsure;
+    (!seen, !depth, views)
+
+let content_depth pdf resources streams =
+  let data = decoded_copies pdf streams in
+    match scan_content pdf resources data (fun _ _ _ -> ()) with
+    | (seen, depth, _) -> if seen then Some depth else None
+    | exception Unsure ->
+        match parse_stream pdf resources data with
+        | [] -> None
+        | ops -> Some (depth_of_ops ops)
+
     
 (* Flattening *)
 let whitespace = ref " "
@@ -1045,6 +1266,48 @@ let stream_of_ops ops =
       (ref
         (Pdf.Dictionary
           [("/Length", Pdf.Integer (bytes_size data))], Pdf.Got data))
+
+(* A new, uncompressed, stream with the dictionary of [orig] (less its filters)
+and the given data. *)
+let stream_with_data pdf orig data =
+  let d =
+    match Pdf.direct pdf orig with
+    | Pdf.Stream {contents = (Pdf.Dictionary d, _)} ->
+        fold_left (fun d k -> List.remove_assoc k d) d ["/Filter"; "/F"; "/DecodeParms"; "/DP"; "/Length"]
+    | _ -> []
+  in
+    Pdf.Stream
+      (ref (Pdf.Dictionary (("/Length", Pdf.Integer (bytes_size data))::d), Pdf.Got data))
+
+(* Remove comments from content. Where the scanner can find them, they are cut
+out and everything else is left as it was: a stream with no comments is
+returned as it is. Otherwise, the content is parsed (which drops comments) and
+written as one stream. *)
+let remove_comments pdf resources streams =
+  if streams = [] then [] else
+  let data = decoded_copies pdf streams in
+  let spans = Array.make (length data) [] in
+    match
+      scan_content pdf resources data (fun k s e -> spans.(k) <- (s, e) :: spans.(k))
+    with
+    | (_, _, views) ->
+        map2
+          (fun (orig, b) spans ->
+             if spans = [] then orig else
+               let out = Buffer.create (Bytes.length b) in
+               let pos =
+                 fold_left
+                   (fun pos (s, e) -> Buffer.add_subbytes out b pos (s - pos); e)
+                   0 (rev spans)
+               in
+                 Buffer.add_subbytes out b pos (Bytes.length b - pos);
+                 stream_with_data pdf orig (Pdfio.bytes_of_string (Buffer.contents out)))
+          (combine streams views)
+          (Array.to_list spans)
+    | exception Unsure ->
+        match stream_of_ops (parse_stream pdf resources data) with
+        | Pdf.Stream {contents = (_, Pdf.Got b)} -> [stream_with_data pdf (hd streams) b]
+        | _ -> assert false
 
 let begin_artifact = Op_BMC "/Artifact"
 
