@@ -365,8 +365,11 @@ let input_of_channel ?(source = "channel") ch =
        (fun b o l ->
           check_range "Pdfio.input_bytes" b o l;
           let p = !pos in
+          (* A short read not in the buffer refills it first, as input_byte
+             does, so that a run of short reads uses the buffer. *)
+          let in_buffer_whole () = p >= !buf_start && p + l <= !buf_start + !buf_len in
           match b with
-          | Short s when p >= !buf_start && p + l <= !buf_start + !buf_len ->
+          | Short s when in_buffer_whole () || (l <= 4096 && refill p && in_buffer_whole ()) ->
               Bytes.blit buf (p - !buf_start) s o l;
               pos := p + l
           | _ ->

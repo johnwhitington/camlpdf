@@ -102,8 +102,9 @@ input.
     Not parsed yet. Needs to be read from an object, which may still be
     encrypted
   ToParseFromObjectStream -
-    (stream object number, index in stream) Not parsed yet.
-    Will come from an object stream.
+    (the indexes of the objects to read from each object stream, by stream
+    object number; stream object number; index in stream; reader) Not parsed
+    yet. Will come from an object stream.
 *)
 
 type objectdata =
@@ -481,7 +482,14 @@ decrypted.
 d) Delete the object stream, since it is no longer required.
 e) Return the new object. *)
 and parse_delayed_object_stream themap objnum streamobjnum pdf objstreamparser =
-  let indexes = Hashtbl.find themap objnum in
+  (* [themap] gives the indexes of the objects in each object stream, by the
+  stream's object number. Once, it was by the number of each object, and is
+  looked up so if needed. *)
+  let indexes =
+    match Hashtbl.find_opt themap streamobjnum with
+    | Some indexes -> indexes
+    | None -> Hashtbl.find themap objnum
+  in
     let objectsfromstream = objstreamparser streamobjnum indexes in
       iter
         (function (objnum, newobject) ->

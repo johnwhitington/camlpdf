@@ -9,7 +9,11 @@ Encryption support is part of the [Pdfwrite] module, since files are encrypted w
 Passwords are given in UTF-8. For 40 bit, 128 bit and AES (128 bit)
 encryption, they are converted to PDFDocEncoding, as the standard requires.
 When encrypting, a password which cannot be converted is an error. When
-decrypting, it is a wrong password. *)
+decrypting, it is a wrong password.
+
+For AES256 encryption, the standard requires passwords to be processed with
+SASLprep (RFC 4013). This is not done here: the caller must do it. Only the
+first 127 bytes of such a password are used. *)
 
 (** If this is set, various debug is produced on standard output. On startup, is set to false *)
 val crypt_debug : bool ref
@@ -26,7 +30,8 @@ type permission =
   | NoHqPrint
 
 (** Decrypt a PDF document, given the user password, returning the permissions
-under which the document was encrypted. *)
+under which the document was encrypted. In a document read lazily, objects not
+yet read from the file are decrypted when they are read. *)
 val decrypt_pdf : ?keyfromowner:string -> string -> Pdf.t -> Pdf.t option * permission list
 
 (** Decrypt a PDF document, given the owner password. *)

@@ -34,7 +34,7 @@ type objectdata =
   | ParsedAlreadyDecrypted of pdfobject
   (* Not parsed yet. Needs to be read from an object, which may still be encrypted *)
   | ToParse
-  (* (stream object number, index in stream) Not parsed yet. Will come from an object stream. *)
+  (* (the indexes of the objects to read from each object stream, by stream object number; stream object number; index in stream; reader) Not parsed yet. Will come from an object stream. *)
   | ToParseFromObjectStream of (int, int list) Hashtbl.t * int * int * (int -> int list -> (int * objectdata) list)
 
 type pdfobjmap_key = int

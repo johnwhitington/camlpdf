@@ -135,8 +135,12 @@ let string_of_pdf : (Pdf.pdfobject -> string) ref = ref (function _ -> "")
 
 (* Objects which came from an object stream have been decrypted with it, and
 must not be decrypted again. An object which is not in the document (for
-example, one being encrypted by [encrypt_object]) is not one of those. *)
-let already_decrypted pdf obj =
+example, one being encrypted by [encrypt_object]) is not one of those. When
+encrypting, this does not apply: every object is to be encrypted, wherever it
+came from. Decryption is lazy (see [process_cryption]), so objects from object
+streams may still be marked so when the document is encrypted again. *)
+let already_decrypted encrypt pdf obj =
+  not encrypt &&
   match Pdf.pdfobjmap_find obj pdf.Pdf.objects.Pdf.pdfobjects with
   | Pdf.ParsedAlreadyDecrypted _ -> true
   | _ -> false
@@ -167,14 +171,14 @@ type deferred_job =
    finish : Pdfio.bytes -> unit}
 
 let rec decrypt
-  ?defer crypt_type pdf no_encrypt_metadata encrypt obj gen key keylength r
+  ?defer ?metadata crypt_type pdf no_encrypt_metadata encrypt obj gen key keylength r
   file_encryption_key l
 =
   match l with
   | Pdf.String s ->
       (* Avoid decrypting an object which came from an object stream, since the
       object stream has been decrypted en-masse already. *)
-      if already_decrypted pdf obj then Pdf.String s else
+      if already_decrypted encrypt pdf obj then Pdf.String s else
       begin
         let f =
           (if crypt_type = Pdfcryptprimitives.AESV2 then
@@ -205,21 +209,21 @@ let rec decrypt
       end
   | (Pdf.Stream _) as stream ->
       decrypt_stream
-         ?defer crypt_type pdf no_encrypt_metadata encrypt obj gen key keylength r
+         ?defer ?metadata crypt_type pdf no_encrypt_metadata encrypt obj gen key keylength r
          file_encryption_key stream
   | Pdf.Array a ->
-      if already_decrypted pdf obj then Pdf.Array a else
+      if already_decrypted encrypt pdf obj then Pdf.Array a else
       begin
           Pdf.recurse_array
-            (decrypt ?defer crypt_type pdf no_encrypt_metadata encrypt obj
+            (decrypt ?defer ?metadata crypt_type pdf no_encrypt_metadata encrypt obj
              gen key keylength r file_encryption_key)
             a
       end
   | Pdf.Dictionary d ->
-      if already_decrypted pdf obj then Pdf.Dictionary d else
+      if already_decrypted encrypt pdf obj then Pdf.Dictionary d else
       begin
           Pdf.recurse_dict
-            (decrypt ?defer crypt_type pdf no_encrypt_metadata encrypt obj
+            (decrypt ?defer ?metadata crypt_type pdf no_encrypt_metadata encrypt obj
              gen key keylength r file_encryption_key)
             d
       end
@@ -231,8 +235,9 @@ crypt filter. Crypt filters exist only from security handler revision 4
 onwards. Before that, every stream is encrypted, and a /Crypt filter (for
 example, one left over in a file which was decrypted by some other program)
 must not exempt it, or other readers would decrypt data which was never
-encrypted. *)
-and is_identity no_encrypt_metadata pdf obj r d =
+encrypted. If [metadata] is given, it is the number of the document-level
+metadata stream (or None if there is none), found beforehand. *)
+and is_identity ?metadata no_encrypt_metadata pdf obj r d =
   let identity_crypt_filter_present =
     r >= 4 &&
     match Pdf.lookup_direct pdf "/Filter" d with
@@ -253,7 +258,8 @@ and is_identity no_encrypt_metadata pdf obj r d =
     | _ -> false
   in
     (no_encrypt_metadata
-     && Some obj = root_metadata_objnum pdf
+     && Some obj =
+          (match metadata with Some m -> m | None -> root_metadata_objnum pdf)
      && (match
           Pdf.lookup_direct pdf "/Type" d with
             Some (Pdf.Name "/Metadata") -> true
@@ -261,12 +267,12 @@ and is_identity no_encrypt_metadata pdf obj r d =
     || identity_crypt_filter_present
 
 and decrypt_stream
-  ?defer crypt_type pdf no_encrypt_metadata encrypt obj gen key keylength r
+  ?defer ?metadata crypt_type pdf no_encrypt_metadata encrypt obj gen key keylength r
   file_encryption_key stream
 =
   begin match stream with
   | Pdf.Stream {contents = (Pdf.Dictionary dict as d, data)} ->
-      if is_identity no_encrypt_metadata pdf obj r d then stream else
+      if is_identity ?metadata no_encrypt_metadata pdf obj r d then stream else
         (* Deferred encryption. The data is read here, on the calling domain,
         and so is the initialisation vector made. The work decrypts it if it was
         still to be decrypted, as getstream would, then encrypts it. *)
@@ -388,7 +394,7 @@ and decrypt_stream
                 f key hash data
         in let dict' =
           Pdf.recurse_dict
-            (decrypt ?defer crypt_type pdf no_encrypt_metadata encrypt
+            (decrypt ?defer ?metadata crypt_type pdf no_encrypt_metadata encrypt
              obj gen key keylength r file_encryption_key)
             dict
         in
@@ -431,22 +437,84 @@ let process_cryption
   let warn objnum =
     Pdfe.log (Printf.sprintf "Warning: unable to decrypt object %i\n" objnum)
   in
+  (* Decryption is lazy, so that a large file need not be parsed in full just to
+  be decrypted. Objects already parsed are decrypted now. Those not yet parsed
+  are decrypted when they are, by wrapping the document's parser. Objects from
+  object streams need nothing: they are decrypted with their object stream when
+  it is read. Otherwise, the outcome is as if every object had been decrypted
+  now: each is logged as altered, every generation number becomes zero (those
+  needed for decryption are kept here), and the document-level metadata stream
+  is the one at the time of decryption.
+
+  While an object is being decrypted, it may be looked up (for example, a stream
+  whose /DecodeParms refers to itself). It is then the object as parsed, still
+  encrypted, as it would be if it had been parsed before decryption. *)
   let do_decryption key =
-    Pdf.objiter_gen
-      (fun objnum gennum obj ->
-         if objnum <> encryption_object_number then
-           begin
-             ignore
-              (Pdf.addobj_given_num
-                 pdf
-                 (objnum,
-                  try
-                    decrypt crypt_type pdf no_encrypt_metadata encrypt objnum
-                    gennum key keylength r file_encryption_key obj
-                  with
-                    e -> warn objnum; obj))
-           end)
-      pdf
+    if pdf.Pdf.objects.Pdf.read_through <> None then
+      raise (Pdf.PDFError "decryption: not possible on a read-through copy (detach it first)");
+    let map = pdf.Pdf.objects.Pdf.pdfobjects in
+    let metadata = if no_encrypt_metadata then root_metadata_objnum pdf else None in
+    let gens = Hashtbl.create 16 in
+    let parsed = ref [] in
+    let all = ref [] in
+    let object_streams = Hashtbl.create 16 in
+      Pdf.pdfobjmap_iter
+        (fun objnum data ->
+           if objnum <> encryption_object_number then
+             begin
+               all := objnum :: !all;
+               let gen = Pdf.pdfobjmap_gen objnum map in
+                 if gen <> 0 then Hashtbl.replace gens objnum gen;
+                 match data with
+                 | Pdf.Parsed _ | Pdf.ParsedAlreadyDecrypted _ -> parsed := objnum :: !parsed
+                 | Pdf.ToParseFromObjectStream (_, s, _, _) -> Hashtbl.replace object_streams s ()
+                 | Pdf.ToParse -> ()
+             end)
+        map;
+      let decrypt_object objnum obj =
+        let gen = match Hashtbl.find_opt gens objnum with Some g -> g | None -> 0 in
+          try
+            decrypt ~metadata crypt_type pdf no_encrypt_metadata encrypt objnum
+            gen key keylength r file_encryption_key obj
+          with
+            _ -> warn objnum; obj
+      in
+        Hashtbl.iter
+          (fun objnum _ -> Pdf.pdfobjmap_add objnum (Pdf.pdfobjmap_find objnum map) 0 map)
+          gens;
+        (* Object streams are not logged: reading any object from one removes it
+        from the document. *)
+        iter
+          (fun objnum ->
+             if not (Hashtbl.mem object_streams objnum) then
+               pdf.Pdf.objects.Pdf.log <- (objnum, Pdf.Altered) :: pdf.Pdf.objects.Pdf.log)
+          (rev !all);
+        begin match pdf.Pdf.objects.Pdf.parse with
+        | None -> ()
+        | Some parse ->
+            let in_progress = Hashtbl.create 16 in
+              pdf.Pdf.objects.Pdf.parse <-
+                Some
+                  (fun objnum ->
+                     match Hashtbl.find_opt in_progress objnum with
+                     | Some obj -> obj
+                     | None ->
+                         let obj = parse objnum in
+                           if objnum = encryption_object_number then obj else
+                             begin
+                               Hashtbl.replace in_progress objnum obj;
+                               Fun.protect
+                                 ~finally:(fun () -> Hashtbl.remove in_progress objnum)
+                                 (fun () -> decrypt_object objnum obj)
+                             end)
+        end;
+        iter
+          (fun objnum ->
+             match Pdf.pdfobjmap_find_opt objnum map with
+             | Some (Pdf.Parsed obj | Pdf.ParsedAlreadyDecrypted obj) ->
+                 Pdf.pdfobjmap_add objnum (Pdf.Parsed (decrypt_object objnum obj)) 0 map
+             | _ -> ())
+          (rev !parsed)
   in
   (* When encrypting, stream data is encrypted in batches, the work shared among
   domains. Objects are processed in the same order as when decrypting, and put
@@ -747,7 +815,8 @@ let shamix password udata s =
           Hashtbl.add shamix_cache (password, udata, s) result;
           result
 
-(* Conversion via unicode and SASLprep required here for complicated passwords. *)
+(* Passwords for revisions 5 and 6 (AES-256) come to us already processed with
+SASLprep, which the caller must do. Only the first 127 bytes are used. *)
 let make_utf8 pw =
   if String.length pw > 127 then String.sub pw 0 127 else pw
 

@@ -941,17 +941,93 @@ type xref =
   | XRefPlain (p, i) -> Printf.sprintf "XRefPlain (%i, %i)" p i
   | XRefStream (o, i) -> Printf.sprintf "XrefStream %i, index %i" o i*)
 
-let xrefs_table_create () = Hashtbl.create 1001
+(* The cross-reference table, from object number to entry. Object numbers are
+nearly always dense, from 1 to about the number of objects, so entries live in
+byte buffers indexed by object number: [kinds] holds 0 (no entry), 1
+([XRefPlain]) or 2 ([XRefStream]), and [fields] the entry's two numbers, eight
+bytes each. So nothing is allocated for an entry, and there is nothing for the
+garbage collector to scan, which matters for files with hundreds of thousands
+of objects. As for the object map in [Pdf], a number too large for the buffers,
+given how many entries there are, goes in [far] instead, so that a malformed or
+hostile file with a huge object number cannot make huge buffers. Every key in
+[far] is beyond the end of the buffers. *)
+type xrefs_table =
+  {mutable kinds : Bytes.t;
+   mutable fields : Bytes.t;
+   far : (int, xref) Hashtbl.t;
+   mutable count : int}
 
-let xrefs_table_add_if_not_present table k v =
-  try ignore (Hashtbl.find table k) with
-    Not_found -> Hashtbl.add table k v
+let xrefs_table_create () =
+  {kinds = Bytes.empty; fields = Bytes.empty; far = Hashtbl.create 16; count = 0}
 
-let xrefs_table_find table k =
-  try Some (Hashtbl.find table k) with
-    Not_found -> None
+let xrefs_in_dense t k = k >= 0 && k < Bytes.length t.kinds
 
-let xrefs_table_iter = Hashtbl.iter
+let xrefs_set_dense t k = function
+  | XRefPlain (a, b) ->
+      Bytes.set t.kinds k '\001';
+      Bytes.set_int64_ne t.fields (k * 16) (Int64.of_int a);
+      Bytes.set_int64_ne t.fields (k * 16 + 8) (Int64.of_int b)
+  | XRefStream (a, b) ->
+      Bytes.set t.kinds k '\002';
+      Bytes.set_int64_ne t.fields (k * 16) (Int64.of_int a);
+      Bytes.set_int64_ne t.fields (k * 16 + 8) (Int64.of_int b)
+
+(* Grow the buffers to hold [k], moving into them any entries from [far] which
+now fit. *)
+let xrefs_grow t k =
+  let len = Bytes.length t.kinds in
+  let len' = max (k + 1) (min (max 1024 (2 * len)) (65536 + 8 * t.count)) in
+  let kinds' = Bytes.make len' '\000' and fields' = Bytes.create (len' * 16) in
+    Bytes.blit t.kinds 0 kinds' 0 len;
+    Bytes.blit t.fields 0 fields' 0 (len * 16);
+    t.kinds <- kinds';
+    t.fields <- fields';
+    if Hashtbl.length t.far > 0 then
+      let moving = Hashtbl.fold (fun k v a -> if k < len' then (k, v)::a else a) t.far [] in
+        iter (fun (k, v) -> Hashtbl.remove t.far k; xrefs_set_dense t k v) moving
+
+let xrefs_table_add_if_not_present t k v =
+  if k >= 0 && not (xrefs_in_dense t k) && k < 65536 + 8 * t.count then xrefs_grow t k;
+  if xrefs_in_dense t k then
+    begin
+      if Bytes.get t.kinds k = '\000' then
+        begin
+          xrefs_set_dense t k v;
+          t.count <- t.count + 1
+        end
+    end
+  else if not (Hashtbl.mem t.far k) then
+    begin
+      Hashtbl.add t.far k v;
+      t.count <- t.count + 1
+    end
+
+let xrefs_table_find t k =
+  if xrefs_in_dense t k then
+    match Bytes.get t.kinds k with
+    | '\001' ->
+        Some (XRefPlain (Int64.to_int (Bytes.get_int64_ne t.fields (k * 16)),
+                         Int64.to_int (Bytes.get_int64_ne t.fields (k * 16 + 8))))
+    | '\002' ->
+        Some (XRefStream (Int64.to_int (Bytes.get_int64_ne t.fields (k * 16)),
+                          Int64.to_int (Bytes.get_int64_ne t.fields (k * 16 + 8))))
+    | _ -> None
+  else
+    Hashtbl.find_opt t.far k
+
+(* In order of object number, then the entries in [far], in no order. *)
+let xrefs_table_iter f t =
+  for k = 0 to Bytes.length t.kinds - 1 do
+    match Bytes.get t.kinds k with
+    | '\001' ->
+        f k (XRefPlain (Int64.to_int (Bytes.get_int64_ne t.fields (k * 16)),
+                        Int64.to_int (Bytes.get_int64_ne t.fields (k * 16 + 8))))
+    | '\002' ->
+        f k (XRefStream (Int64.to_int (Bytes.get_int64_ne t.fields (k * 16)),
+                         Int64.to_int (Bytes.get_int64_ne t.fields (k * 16 + 8))))
+    | _ -> ()
+  done;
+  Hashtbl.iter f t.far
 
 (* [p] is the parser. Since this will be called from within functions it also
 calls, we must store and retrieve the current file position on entry and exit.
@@ -1266,9 +1342,63 @@ type xref_line =
 (* Read and parse a single line of a cross-reference table. We use a
 long-winded match pattern on the characters of cross-reference lines because a
 byte offset can exceed the range for [Genlex.Int]. *)
+(* The usual line: ten digits, any character, five digits, any character, then
+'n' or 'f', then two characters which are usually the end of line. Read in one
+go, without making strings, since there may be hundreds of thousands. The rest
+of the line is consumed as [input_line] would. Gives [None], at the original
+position, for any other line, which [read_xref_line] then reads as it otherwise
+would. Parsing is single-domain, so one buffer serves. *)
+let xref_line_buf = Bytes.create 20
+
+let read_xref_line_fast i =
+  let pos = i.pos_in () in
+  let byte k = Char.code (Bytes.get xref_line_buf k) in
+  let digits o n =
+    let r = ref 0 in
+      for k = o to o + n - 1 do
+        match byte k with
+        | x when x >= 48 && x <= 57 -> r := !r * 10 + x - 48
+        | _ -> raise Exit
+      done;
+      !r
+  in
+  let not_newline k = if is_newline (Bytes.get xref_line_buf k) then raise Exit in
+    try
+      setinit_string i xref_line_buf 0 20;
+      let p = digits 0 10 in
+        not_newline 10;
+        let g = digits 11 5 in
+          not_newline 16;
+          let r =
+            match byte 17 with
+            | 110 (* n *) -> Valid (p, g)
+            | 102 (* f *) -> Free (p, g)
+            | _ -> raise Exit
+          in
+            (* As [input_line]: the rest of the line, then any end of line
+            characters, stopping before the first character after them. *)
+            let goteol = ref false and finished = ref false in
+              for k = 18 to 19 do
+                if not !finished then
+                  if is_newline (Bytes.get xref_line_buf k) then set goteol
+                  else if !goteol then (i.seek_in (pos + k); set finished)
+              done;
+              while not !finished do
+                match i.input_byte () with
+                | x when x = Pdfio.no_more -> set finished
+                | x ->
+                    if is_newline (Char.unsafe_chr x) then set goteol
+                    else if !goteol then (rewind i; set finished)
+              done;
+              Some r
+    with
+      Exit | End_of_file | Failure _ | Invalid_argument _ | Sys_error _ ->
+        i.seek_in pos; None
+
 let rec read_xref_line i =
   let pos = i.pos_in () in
     dropwhite i; 
+    match read_xref_line_fast i with Some r -> r | None ->
     let line = input_line i in
       if line = "xref" || line = "xref " then read_xref_line i else
         let is09 x = x >= '0' && x <= '9' in
@@ -1323,7 +1453,48 @@ let rec read_xref_line i =
    This matters for hybrid files: the table of a hybrid section lists objects
    in object streams as free, while its /XRefStm lists them as in use, and the
    one must not hide the other. *)
-let deleted_objects = null_hash ()
+(* A set of object numbers, held as [xrefs_table] holds entries: a byte for
+each number, and [sfar] for numbers too large. Every key in [sfar] is beyond
+the end of [present]. *)
+type objset =
+  {mutable present : Bytes.t;
+   sfar : (int, unit) Hashtbl.t;
+   mutable scount : int}
+
+let objset_create () = {present = Bytes.empty; sfar = Hashtbl.create 16; scount = 0}
+
+let objset_clear s =
+  s.present <- Bytes.empty;
+  Hashtbl.reset s.sfar;
+  s.scount <- 0
+
+let objset_is_empty s = s.scount = 0
+
+let objset_mem s k =
+  if k >= 0 && k < Bytes.length s.present
+    then Bytes.get s.present k <> '\000'
+    else Hashtbl.mem s.sfar k
+
+let objset_add s k =
+  if not (objset_mem s k) then
+    begin
+      let len = Bytes.length s.present in
+        if k >= len && k < 65536 + 8 * s.scount then
+          begin
+            let len' = max (k + 1) (min (max 1024 (2 * len)) (65536 + 8 * s.scount)) in
+            let present' = Bytes.make len' '\000' in
+              Bytes.blit s.present 0 present' 0 len;
+              s.present <- present';
+              let moving = Hashtbl.fold (fun k () a -> if k < len' then k::a else a) s.sfar [] in
+                iter (fun k -> Hashtbl.remove s.sfar k; Bytes.set present' k '\001') moving
+          end;
+        if k >= 0 && k < Bytes.length s.present
+          then Bytes.set s.present k '\001'
+          else Hashtbl.replace s.sfar k ();
+        s.scount <- s.scount + 1
+    end
+
+let deleted_objects = objset_create ()
 
 (* Read the cross-reference table in [i] at the current position. Leaves [i] at
 the first character of the trailer dictionary. Returns the entries in use, and
@@ -1335,6 +1506,8 @@ let read_xref i =
     let xrefs = ref [] in
     let frees = ref [] in
     let entries = ref 0 in
+    (* Usually there are no deleted objects, so no need to look. *)
+    let check_deleted = not (objset_is_empty deleted_objects) in
       begin try
         let finished = ref false in
         let objnumber = ref 0 in
@@ -1343,7 +1516,7 @@ let read_xref i =
             | Invalid -> fail ()
             | Valid (offset, gen) ->
                 entries += 1;
-                  if not (Hashtbl.mem deleted_objects !objnumber) then
+                  if not (check_deleted && objset_mem deleted_objects !objnumber) then
                     xrefs =| (!objnumber, XRefPlain (offset, gen));
                 incr objnumber
             | Finished -> set finished
@@ -1360,38 +1533,13 @@ let read_xref i =
       end;
       !xrefs, !frees
 
-(* PDF 1.5 cross-reference stream support. [i] is the input. The tuple describes
-the lengths in bytes of each of the three fields. *)
-let read_xref_line_stream i w1 w2 w3 =
-  try
-    let read_field bytes =
-      let rec read_field bytes mul =
-        if bytes = 0 then 0 else
-          match i.input_byte () with
-          | x when x = Pdfio.no_more ->
-              raise (Pdf.PDFError (Pdf.input_pdferror i "Bad xref stream"))
-          | b -> b * mul + (read_field (bytes - 1) (mul / 256))
-      in
-        if bytes = 0 then 0 else (* Empty entry *)
-          read_field bytes (pow (bytes - 1) 256)
-    in
-      let f1 = read_field w1 in
-        let f2 = read_field w2 in
-          let f3 = read_field w3 in
-            (*if !read_debug then Pdfe.log (Printf.sprintf "%i %i %i\n" f1 f2 f3);*)
-            match f1 with
-            | 0 -> StreamFree (f2, f3)
-            | 1 -> Valid (f2, f3)
-            | 2 -> InObjectStream (f2, f3)
-            | n -> XRefNull
-  with
-    _ -> raise (Pdf.PDFError (Pdf.input_pdferror i "read_xref_line_stream"))
-
-(* The function to read a whole cross-reference stream, and return an [xref
-list], the object number of the stream, and the object numbers of the free
-entries. Leaves [i] at the first character of the stream dictionary, which
-containes the trailer dictionary entries. *)
-let read_xref_stream i =
+(* Read a whole cross-reference stream (PDF 1.5). Each entry in use is given to
+[add], in order, unless its object was deleted by a later section. Returns the
+object number of the stream, and the object numbers of the free entries. Leaves
+[i] at the first character of the stream dictionary, which contains the trailer
+dictionary entries. The entries are read straight from the decoded data, rather
+than made into a list first, since there may be hundreds of thousands. *)
+let read_xref_stream i add =
   let original_pos = i.pos_in ()
   in let err = Pdf.PDFError (Pdf.input_pdferror i "Bad xref stream") in
     (* Read the next token, which is the object number *)
@@ -1410,7 +1558,7 @@ let read_xref_stream i =
     i.seek_in original_pos;
     (* And proceed as before *)
     let rec lex_untilstream i ls =
-      let lexobj = lex_object i (null_hash ()) parse false in
+      let lexobj = lex_object i (xrefs_table_create ()) parse false in
         match lex_next (ref 0) (ref 0) true i [] parse false lexobj with
         | StopLexing | LexNone -> rev ls (* LexNone stops loop on malformed *)
         | l -> lex_untilstream i (l::ls)
@@ -1418,7 +1566,7 @@ let read_xref_stream i =
       let stream, obj, gen =
         match
           try
-          let lexobj = lex_object i (null_hash ()) parse true in
+          let lexobj = lex_object i (xrefs_table_create ()) parse true in
             let dictlex = lex_untilstream i [] in
               let obj =
                 match hd dictlex with
@@ -1454,25 +1602,23 @@ let read_xref_stream i =
           | Some (Pdf.Array [Pdf.Integer w1; Pdf.Integer w2; Pdf.Integer w3])
               when w1 >= 0 && w2 >= 0 && w3 >= 0 && w1 + w2 + w3 > 0 -> w1, w2, w3
           | _ -> raise err
-        in let i' =
+        in let data =
           match stream with
-          | Pdf.Stream {contents = _, Pdf.Got s} -> input_of_bytes s
+          | Pdf.Stream {contents = _, Pdf.Got s} -> s
           | _ -> raise err
-        in let xrefs = ref [] in
-          begin try
-            if !read_debug then
-              (Pdfe.log "About to start read_xref_stream\n");
-            while true do xrefs =| read_xref_line_stream i' w1 w2 w3 done
-          with
-            _ ->
-              if !read_debug then
-                (Pdfe.log "End of read_xref_stream\n";);
-              ()
-          end;
-          xrefs := rev !xrefs;
+        in
+          let w = w1 + w2 + w3 in
+          (* Entries are whole: any part entry at the end is ignored. *)
+          let entries = bytes_size data / w in
           if !read_debug then
             (Pdfe.log (Printf.sprintf
-              "****** read %i raw Xref stream entries\n" (length !xrefs)));
+              "****** read %i raw Xref stream entries\n" entries));
+          (* A field is big-endian. One of width zero is zero. *)
+          let field pos width =
+            let r = ref 0 in
+              for j = pos to pos + width - 1 do r := !r * 256 + bget data j done;
+              !r
+          in
           let starts_and_lens =
             match Pdf.lookup_direct (Pdf.empty ()) "/Index" stream with
             | Some (Pdf.Array elts) ->
@@ -1499,43 +1645,37 @@ let read_xref_stream i =
                 in
                   [0, size]
           in
-            let xrefs' = ref [] in
             let frees = ref [] in
+            let added = ref 0 in
+            (* The next entry to be used. *)
+            let entry = ref 0 in
+            (* Usually there are no deleted objects, so no need to look. *)
+            let check_deleted = not (objset_is_empty deleted_objects) in
           if !read_debug then
             Pdfe.log (Printf.sprintf
               "****** Begin iteration: %i\n" (length starts_and_lens));
             iter
               (fun (start, len) ->
-                let these_xrefs =
-                  try take !xrefs len with
-                    _ ->
-                      raise
-                        (Pdf.PDFError
-                          (Pdf.input_pdferror i "Bad xref stream\n"))
-                in
-                  xrefs := drop !xrefs len;
-                  let objnumber = ref start in
-                    iter
-                      (fun x ->
-                       let live = not (Hashtbl.mem deleted_objects !objnumber) in
-                       match x with
-                       | Valid (offset, gen) ->
-                           if live then xrefs' =| (!objnumber, XRefPlain (offset, gen));
-                           incr objnumber
-                       | InObjectStream (stream, index) ->
-                           if live then xrefs' =| (!objnumber, XRefStream (stream, index));
-                           incr objnumber
-                       | StreamFree _ ->
-                           frees =| !objnumber;
-                           incr objnumber
-                       | _ -> incr objnumber)
-                      these_xrefs)
+                if len < 0 || len > entries - !entry then
+                  raise (Pdf.PDFError (Pdf.input_pdferror i "Bad xref stream\n"));
+                for k = 0 to len - 1 do
+                  let objnumber = start + k in
+                  let pos = (!entry + k) * w in
+                  let live = not (check_deleted && objset_mem deleted_objects objnumber) in
+                  let f2 = field (pos + w1) w2 and f3 = field (pos + w1 + w2) w3 in
+                    match field pos w1 with
+                    | 1 -> if live then (add objnumber (XRefPlain (f2, f3)); incr added)
+                    | 2 -> if live then (add objnumber (XRefStream (f2, f3)); incr added)
+                    | 0 -> frees =| objnumber
+                    | _ -> ()
+                done;
+                entry += len)
                 starts_and_lens;
               i.seek_in original_pos;
               if !read_debug then
                 (Pdfe.log (Printf.sprintf "***READ_XREF_STREAM final result was %i xrefs\n"
-                (length !xrefs')));
-              rev !xrefs', xrefstream_objectnumber, !frees
+                !added));
+              xrefstream_objectnumber, !frees
 
 (* A suitable function for the Pdf module to use to lex and parse an object.
 Assumes [i] has been set to the correct position. [n] is the object number. *)
@@ -1585,7 +1725,7 @@ of an originally linearized file count as one revision. If revision = -1, the
 file is not read, but instead the exception Revisions x is raised, giving the
 number of revisions. *)
 let read_pdf ?revision user_pw owner_pw opt i =
-  Hashtbl.clear deleted_objects;
+  objset_clear deleted_objects;
   if !read_debug then
     (Pdfe.log (Printf.sprintf "read_pdf, revision is %s\n"
       (match revision with None -> "None" | Some x -> string_of_int x)));
@@ -1607,11 +1747,11 @@ let read_pdf ?revision user_pw owner_pw opt i =
       Pdfe.log (Printf.sprintf "\n")
     end;
   let postdeletes = ref [] in
-  let object_stream_ids = null_hash () in
+  let object_stream_ids = ref (null_hash ()) in
   let xrefs = xrefs_table_create () in
   let major, minor = read_header i 
   in let objects_stream, objects_nonstream, root, trailerdict =
-    let addref (n, x) = xrefs_table_add_if_not_present xrefs n x
+    let addref n x = xrefs_table_add_if_not_present xrefs n x
     in let got_all_xref_sections = ref false
     in let trailerdict, trailerdict_read = ref [], ref false
     in let xref = ref 0
@@ -1678,13 +1818,12 @@ let read_pdf ?revision user_pw owner_pw opt i =
             then
               begin
                 let refs, frees = read_xref i in
-                  if not skip then (iter addref refs; section_frees := frees)
+                  if not skip then (iter (fun (n, x) -> addref n x) refs; section_frees := frees)
               end
             else
               if not skip then
-                let refs, objnumbertodelete, frees = read_xref_stream i in
+                let objnumbertodelete, frees = read_xref_stream i addref in
                   (postdeletes := objnumbertodelete::!postdeletes;
-                   iter addref refs;
                    section_frees := frees)
         in
         let skipped =
@@ -1740,9 +1879,8 @@ let read_pdf ?revision user_pw owner_pw opt i =
                 let read_table () =
                   if !read_debug then
                     Pdfe.log (Printf.sprintf "Reading table for revision stm %i\n" !current_revision);
-                  let refs, objnumbertodelete, frees = read_xref_stream i in
+                  let objnumbertodelete, frees = read_xref_stream i addref in
                     postdeletes := objnumbertodelete::!postdeletes;
-                    iter addref refs;
                     section_frees := frees @ !section_frees
                 in
                   begin match revision with
@@ -1755,7 +1893,7 @@ let read_pdf ?revision user_pw owner_pw opt i =
             | _ -> ()
             end;
             (* Hide these objects in older sections. *)
-            iter (fun n -> Hashtbl.replace deleted_objects n ()) !section_frees;
+            iter (objset_add deleted_objects) !section_frees;
             (* Is there another to do? *)
             match lookup "/Prev" trailerdict_current with
             | None -> set got_all_xref_sections
@@ -1785,7 +1923,7 @@ let read_pdf ?revision user_pw owner_pw opt i =
           raise (Revisions real_revisions)
       else
       if !read_debug then
-        (Pdfe.log (Printf.sprintf "*** READ %i XREF entries\n" (Hashtbl.length xrefs)));
+        (Pdfe.log (Printf.sprintf "*** READ %i XREF entries\n" xrefs.count));
       (*Pdfe.log (Printf.sprintf "final trailerdict: %s\n" (Pdfwrite.string_of_pdf (Pdf.Dictionary !trailerdict)));*)
       let root =
         match lookup "/Root" !trailerdict with
@@ -1834,13 +1972,19 @@ let read_pdf ?revision user_pw owner_pw opt i =
                 map (fun o -> o, (Pdf.ToParse, getgen o)) !objnumbers
           in
           if !read_debug then (Pdfe.log (Printf.sprintf "Reading stream objects\n"));
+          (* The objects from object streams are given as a function which adds
+          them to the object map with the function it is given, and returns how
+          many there were. When reading lazily, they are not made into a list
+          first, since there may be hundreds of thousands. *)
           let objects_stream =
-           let streamones =
+           let nstream = ref 0 in
+             xrefs_table_iter (fun _ v -> match v with XRefStream _ -> incr nstream | _ -> ()) xrefs;
+             object_stream_ids := Hashtbl.create (max 16 !nstream);
+           let streamones () =
              let l = ref [] in
-               Hashtbl.iter (fun k v -> match v with XRefStream (s, i) -> l =| (k, s, i) | _ -> ()) xrefs;
+               xrefs_table_iter (fun k v -> match v with XRefStream (s, i) -> l =| (k, s, i) | _ -> ()) xrefs;
                !l
            in
-             if !read_debug then (Pdfe.log "Made streamones\n");
              (*Printf.printf
                 "*** %i objects are in streams\n" (length streamones);
                iter
@@ -1848,12 +1992,12 @@ let read_pdf ?revision user_pw owner_pw opt i =
                     Printf.printf "STREAMONES: Obj %i, Stream %i, Index %i\n"
                     n s i)
                  streamones;*)
-             iter
-               (function (n, s, _) -> Hashtbl.add object_stream_ids n s)
-               streamones;
-             if !read_debug then (Pdfe.log "Added object_stream_ids\n");
              if opt then
                begin
+                 let streamones = streamones () in
+                 iter
+                   (function (n, s, _) -> Hashtbl.add !object_stream_ids n s)
+                   streamones;
                  let collated =
                    let gt = Hashtbl.create 200 in
                    let sst = Hashtbl.create 200 in
@@ -1895,64 +2039,65 @@ let read_pdf ?revision user_pw owner_pw opt i =
                                 Hashtbl.find read s)
                              inputs_to_lex_stream_object
                      in
-                       (* Objects in object streams have generation number zero. *)
-                       map (fun (n, d) -> (n, (d, 0))) (flatten outputs_from_lex_stream_object)
+                       let objects = flatten outputs_from_lex_stream_object in
+                         (fun add -> iter (fun (n, d) -> add n d) objects; length objects)
                end
              else
+               (* Not made until an object stream is first read. *)
                let partial =
-                 mkpartial objects_nonstream (Pdf.Dictionary !trailerdict)
+                 lazy (mkpartial objects_nonstream (Pdf.Dictionary !trailerdict))
                in
-                 if !read_debug then (Pdfe.log "Made partial\n");
                  let readstream streamobjnumber indexes =
                    lex_stream_object
                     i xrefs parse opt streamobjnumber indexes user_pw owner_pw
-                    partial (getgen streamobjnumber)
+                    (Lazy.force partial) (getgen streamobjnumber)
                  in
-                   let themap =
-                     let t = Hashtbl.create 200 in
-                       let groups =
-                         let gt = Hashtbl.create 200 in
-                         let sst = Hashtbl.create 200 in
-                         List.iter (function (_, s, _) as x -> Hashtbl.add gt s x; Hashtbl.replace sst s 0) streamones;
-                         List.map (Hashtbl.find_all gt) (map fst (list_of_hashtbl sst))
-                       in
-                         if !read_debug then (Pdfe.log "Made groups\n");
-                         iter
-                           (fun group ->
-                              let firsts = map (fun (n, _, _) -> n) group in
-                              let seconds = map (fun (_, _, i) -> i) group in
-                                iter (fun n -> Hashtbl.add t n seconds) firsts)
-                             groups;
-                             t
-                   in
-                     if !read_debug then (Pdfe.log "Made themap\n");
-                     map
-                       (function (n, s, i) ->
-                         (n,
-                           (Pdf.ToParseFromObjectStream
-                             (themap, s, i, readstream), 0)))
-                       streamones
+                   (* From object stream number to the indexes of its objects. *)
+                   let themap = Hashtbl.create 200 in
+                     (fun add ->
+                        let count = ref 0 in
+                          xrefs_table_iter
+                            (fun n x ->
+                               match x with
+                               | XRefStream (s, i) ->
+                                   Hashtbl.add !object_stream_ids n s;
+                                   Hashtbl.replace themap s
+                                     (i :: (match Hashtbl.find_opt themap s with Some l -> l | None -> []));
+                                   add n (Pdf.ToParseFromObjectStream (themap, s, i, readstream));
+                                   incr count
+                               | XRefPlain _ -> ())
+                            xrefs;
+                          !count)
          in
           if !read_debug then
             begin
               Pdfe.log (Printf.sprintf
                 "There were %i nonstream objects\n" (length objects_nonstream));
-              Pdfe.log (Printf.sprintf
-                "There were %i stream objects\n" (length objects_stream));
               Pdfe.log (Printf.sprintf "\n")
             end;
           objects_stream, objects_nonstream, root, trailerdict
     in
       if !read_debug then (Pdfe.log (Printf.sprintf "Finishing up...\n"));
-      let objects = objects_stream @ objects_nonstream in
+      (* The object map is made directly, there being perhaps hundreds of
+      thousands of objects. Objects from object streams go first, so that a
+      plain object of the same number, in a malformed file, replaces one. Objects
+      in object streams have generation number zero. *)
+      let objects = Pdf.objects_of_list (Some (get_object i xrefs)) [] in
+      let add n d gen =
+        Pdf.pdfobjmap_add n d gen objects.Pdf.pdfobjects;
+        objects.Pdf.maxobjnum <- max objects.Pdf.maxobjnum n
+      in
+        let nstream = objects_stream (fun n d -> add n d 0) in
+        iter (fun (n, (d, gen)) -> add n d gen) objects_nonstream;
         (* Fix Size entry and remove Prev, XRefStm, Filter, Index, W, Type,
         and DecodeParms *)
-        let trailerdict' = sanitize_trailerdict (length objects) !trailerdict in
+        let trailerdict' =
+          sanitize_trailerdict (nstream + length objects_nonstream) !trailerdict
+        in
           let pdf = 
             {Pdf.major = major;
              Pdf.minor = minor;
-             Pdf.objects =
-               Pdf.objects_of_list (Some (get_object i xrefs)) objects;
+             Pdf.objects = objects;
              Pdf.root = root;
              Pdf.trailerdict = Pdf.Dictionary trailerdict';
              Pdf.was_linearized = was_linearized;
@@ -1995,7 +2140,7 @@ let read_pdf ?revision user_pw owner_pw opt i =
                  | _ -> ())
               !postdeletes;
             (* Add stream_object_ids *)
-            pdf.Pdf.objects.Pdf.object_stream_ids <- object_stream_ids;
+            pdf.Pdf.objects.Pdf.object_stream_ids <- !object_stream_ids;
             (* The removals above are housekeeping, not changes to the document,
             so must not appear in the log used for incremental updates: an
             update which freed an object stream's number would lose any
@@ -2054,7 +2199,7 @@ let read_malformed_trailerdict i =
             not (i.pos_in () = currpos || i.pos_in () >= i.in_channel_length)
     do () done;
     let lexemes =
-      lex_object_at true i true parse (lex_object i (null_hash ()) parse true)
+      lex_object_at true i true parse (lex_object i (xrefs_table_create ()) parse true)
     in
       match parse lexemes with
       | (_, Pdf.Dictionary d)
@@ -2110,7 +2255,7 @@ let read_malformed_pdf_objects i =
             parse
               ~failure_is_ok:true
               (lex_object_at
-                true i true parse (lex_object i (null_hash ()) parse true))
+                true i true parse (lex_object i (xrefs_table_create ()) parse true))
           in
             if !read_debug then Pdfe.log (Printf.sprintf "Got object %i ok\n" objnum);
             (*if !read_debug then Printf.printf "Got object %i, which is %s ok\n"
