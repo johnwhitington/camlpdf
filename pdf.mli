@@ -344,6 +344,16 @@ val changes : t -> (int, int) Hashtbl.t
 (** Perform the given renumberings on a PDF. *)
 val renumber : ?preserve_order : bool -> (int, int) Hashtbl.t -> t -> t
 
+(** As [renumber], but changing the document itself rather than making a new
+one, and dropping each old object as its renumbered version is made, so that the
+document is not held twice over. Objects for which [defer] is true of their old
+number are moved to their new numbers but not otherwise changed: the caller must
+renumber them before anything else sees them, using the result, which gives what
+each reference becomes. *)
+val renumber_in_place :
+  ?preserve_order : bool -> ?defer : (int -> bool) -> (int, int) Hashtbl.t -> t ->
+  (int -> pdfobject)
+
 (** Renumber an object given a change table. *)
 val renumber_object_parsed : preserve_order:bool -> t -> (int, int) Hashtbl.t -> pdfobject -> pdfobject
 

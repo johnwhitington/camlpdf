@@ -1080,7 +1080,59 @@ let renumber ?(preserve_order=false) change_table pdf =
        root = root';
        objects = objects';
        trailerdict = trailerdict'}
- 
+
+(* As [renumber], but changing [pdf] itself, and dropping each old object as
+soon as its renumbered version is made, so that the document is not held twice
+over. The result is the same as assigning the root, objects and trailer
+dictionary of [renumber change_table pdf] to [pdf], except that objects for
+which [defer] is true of their old number are moved to their new numbers
+unchanged, for the caller to renumber as it writes them out. The result gives
+what each reference in them becomes. *)
+let renumber_in_place ?(preserve_order=false) ?(defer = fun _ -> false) change_table pdf =
+  let targets = Hashtbl.create (Hashtbl.length change_table) in
+    Hashtbl.iter (fun _ v -> Hashtbl.replace targets v ()) change_table;
+  (* Parses every object, as [list_of_objs] does in [renumber]. *)
+  let nums = objnumbers pdf in
+  let exists = Hashtbl.create (List.length nums) in
+    List.iter (fun n -> Hashtbl.replace exists n ()) nums;
+  let nullify i = Hashtbl.mem targets i && not (Hashtbl.mem exists i) in
+  let root' =
+    match tryfind change_table pdf.root with Some x -> x | None -> pdf.root
+  and trailerdict' =
+    renumber_object ~preserve_order ~nullify pdf change_table 0 (Parsed pdf.trailerdict)
+  in
+  let old = pdf.objects.pdfobjects in
+  (* Highest number first, the order of [list_of_objs], so that where two
+  objects get the same number, the same one wins. *)
+  let pairs =
+    map
+      (fun n ->
+         let o' =
+           match pdfobjmap_find n old with
+           | (Parsed o | ParsedAlreadyDecrypted o) when defer n -> o
+           | od -> renumber_object ~preserve_order ~nullify pdf change_table n od
+         in
+           pdfobjmap_remove n old;
+           ((match tryfind change_table n with Some x -> x | None -> n), (Parsed o', 0)))
+      (List.rev nums)
+  in
+  let objects' = objects_of_list pdf.objects.parse pairs in
+  let newids = null_hash () in
+    Hashtbl.iter
+      (fun o s ->
+         match tryfind change_table o with
+           Some o' -> Hashtbl.add newids o' s
+         | _ -> ())
+      pdf.objects.object_stream_ids;
+    objects'.object_stream_ids <- newids;
+    pdf.root <- root';
+    pdf.objects <- objects';
+    pdf.trailerdict <- trailerdict';
+    (fun i ->
+       match tryfind change_table i with
+       | Some x -> Indirect x
+       | None -> if nullify i then Null else Indirect i)
+
 (* Renumber the objects (including root and trailer dictionary) in a list of
 pdfs so they are mutually exclusive. We iterate over the key lists to build
 a list of change tables which are applied to the input PDFs. NOTE: This can't

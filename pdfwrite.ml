@@ -211,12 +211,13 @@ let make_pdf_name n =
       n
 
 (* Calculate a strings and streams representing the given pdf datatype instance,
-assuming it has no unresolved indirect references. *)
-let rec strings_of_array ?(hex=false) f changetable = function
+assuming it has no unresolved indirect references. If [renumber] is given, each
+reference [n] is written as [renumber n] (see [Pdf.renumber_in_place]). *)
+let rec strings_of_array ?(hex=false) ?renumber f changetable = function
   | [] -> ()
-  | [x] -> strings_of_pdf ~hex f changetable x
+  | [x] -> strings_of_pdf ~hex ?renumber f changetable x
   | h::(h'::_ as tail) ->
-      strings_of_pdf ~hex f changetable h;
+      strings_of_pdf ~hex ?renumber f changetable h;
       begin match h' with
         Pdf.Name _ | Pdf.String _ | Pdf.Array _ | Pdf.Dictionary _ -> ()
       | _ ->
@@ -224,9 +225,9 @@ let rec strings_of_array ?(hex=false) f changetable = function
             Pdf.String _ | Pdf.Array _ | Pdf.Dictionary _ -> ()
           | _ -> f (WString " ")
       end;
-      strings_of_array ~hex f changetable tail
+      strings_of_array ~hex ?renumber f changetable tail
 
-and strings_of_dictionary ?(hex=false) f changetable = function
+and strings_of_dictionary ?(hex=false) ?renumber f changetable = function
   | [] -> ()
   | [(k, v)] ->
       f (WString (make_pdf_name k));
@@ -234,17 +235,17 @@ and strings_of_dictionary ?(hex=false) f changetable = function
         Pdf.Name _ | Pdf.String _ | Pdf.Array _ | Pdf.Dictionary _ -> ()
       | _ -> f (WString " ")
       end;
-      strings_of_pdf ~hex:(hex && k = "/ID") f changetable v
+      strings_of_pdf ~hex:(hex && k = "/ID") ?renumber f changetable v
   | (k, v)::t ->
       f (WString (make_pdf_name k));
       begin match v with
         Pdf.Name _ | Pdf.String _ | Pdf.Array _ | Pdf.Dictionary _ -> ()
       | _ -> f (WString " ")
       end;
-      strings_of_pdf ~hex:(hex && k = "/ID") f changetable v;
-      strings_of_dictionary ~hex f changetable t
+      strings_of_pdf ~hex:(hex && k = "/ID") ?renumber f changetable v;
+      strings_of_dictionary ~hex ?renumber f changetable t
 
-and strings_of_pdf ?(hex=false) f changetable = function
+and strings_of_pdf ?(hex=false) ?renumber f changetable = function
   | Pdf.Null ->  f (WString "null")
   | Pdf.Boolean b -> f (WString (string_of_bool b))
   | Pdf.Integer n ->  f (WString (format_int n))
@@ -256,11 +257,11 @@ and strings_of_pdf ?(hex=false) f changetable = function
   | Pdf.Name n -> f (WString (make_pdf_name n))
   | Pdf.Array elts ->
       f (WString "[");
-      strings_of_array ~hex f changetable elts;
+      strings_of_array ~hex ?renumber f changetable elts;
       f (WString "]");
   | Pdf.Dictionary entries ->
       f (WString "<<");
-      strings_of_dictionary ~hex f changetable entries;
+      strings_of_dictionary ~hex ?renumber f changetable entries;
       f (WString ">>");
   | Pdf.Stream {contents = (dict, Pdf.ToGet t)}
     when (match Pdf.crypt_of_toget t with Pdf.ToDecrypt _ -> true | _ -> false) ->
@@ -270,13 +271,20 @@ and strings_of_pdf ?(hex=false) f changetable = function
       so that the document doesn't keep the decrypted data. *)
       let copy = Pdf.Stream (ref (dict, Pdf.ToGet t)) in
         Pdf.getstream copy;
-        strings_of_pdf ~hex f changetable copy
+        strings_of_pdf ~hex ?renumber f changetable copy
   | Pdf.Stream {contents = (dict, data)} ->
-      strings_of_pdf ~hex f changetable dict;
+      strings_of_pdf ~hex ?renumber f changetable dict;
       f (WString "\010stream\010");
       f (WStream data);
       f (WString "\010endstream");
   | Pdf.Indirect n ->
+      match renumber with
+      | Some r ->
+          begin match r n with
+          | Pdf.Indirect n' -> f (WString (format_int n')); f (WString " 0 R")
+          | o -> strings_of_pdf ~hex f changetable o
+          end
+      | None ->
       begin match Hashtbl.find changetable n with
       | n' ->
           f (WString (format_int n'));
@@ -403,31 +411,53 @@ let string_of_trailerdict changetable d =
 
 (* Functions for object streams. NB no attempt is made to catch objects which
 shouldn't be in a stream - this is the responsibility of the caller. *)
-let bake_object_streams compress pdf numbers =
+let bake_object_streams ?deferred compress pdf numbers =
   let objstms =
   map
     (fun (tostream, objects) ->
        let data, first =
-         let output, d = Pdfio.input_output_of_bytes 32000 in
-           let strings =
-             map (fun x -> string_of_pdf (Pdf.lookup_obj pdf x) ^ " ") objects
-           in
-             iter (Pdf.removeobj pdf) objects;
-             let lengths = map String.length strings in
-               let byte_offsets =
-                 0 :: all_but_last (cumulative_sum 0 lengths)
-               in
-                 iter2
-                   (fun o boff ->
-                      output.Pdfio.output_string (format_int o);
-                      output.Pdfio.output_string " ";
-                      output.Pdfio.output_string (format_int boff);
-                      output.Pdfio.output_string " ")
-                   objects
-                   byte_offsets;
-                 let first = output.Pdfio.pos_out () in
-                   iter output.Pdfio.output_string strings;
-                   (extract_bytes_from_input_output output d, first)
+         (* The objects, each followed by a space, are written straight into
+         one buffer, noting where each begins. The header of object numbers
+         and offsets goes before them. *)
+         let body = Buffer.create 32000 in
+         let write_string = function WString x -> Buffer.add_string body x | _ -> () in
+         let no_changes = Hashtbl.create 0 in
+         let byte_offsets =
+           map
+             (fun x ->
+                let offset = Buffer.length body in
+                  strings_of_pdf
+                    ?renumber:deferred write_string no_changes (Pdf.lookup_obj pdf x);
+                  Buffer.add_char body ' ';
+                  offset)
+             objects
+         in
+           iter (Pdf.removeobj pdf) objects;
+           let header = Buffer.create (16 * length objects) in
+             iter2
+               (fun o boff ->
+                  Buffer.add_string header (format_int o);
+                  Buffer.add_char header ' ';
+                  Buffer.add_string header (format_int boff);
+                  Buffer.add_char header ' ')
+               objects
+               byte_offsets;
+             let first = Buffer.length header in
+             let data = mkbytes (first + Buffer.length body) in
+               begin match Pdfio.caml_bytes_view data with
+               | Some b ->
+                   Buffer.blit header 0 b 0 first;
+                   Buffer.blit body 0 b first (Buffer.length body)
+               | None ->
+                   let put buf off =
+                     for k = 0 to Buffer.length buf - 1 do
+                       bset_unsafe data (off + k) (int_of_char (Buffer.nth buf k))
+                     done
+                   in
+                     put header 0;
+                     put body first
+               end;
+               (data, first)
        in
          let dict =
            Pdf.Dictionary
@@ -503,10 +533,14 @@ let reinstate_object_streams compress we_will_be_encrypting pdf =
     (Hashtbl.add changetable)
     nonstream_objects
     (indxn (m + 1) nonstream_objects);
-  let pdf' = Pdf.renumber changetable pdf in
-    pdf.Pdf.root <- pdf'.Pdf.root;
-    pdf.Pdf.objects <- pdf'.Pdf.objects;
-    pdf.Pdf.trailerdict <- pdf'.Pdf.trailerdict;
+  (* The objects going into streams are renumbered as they are written, by
+  [bake_object_streams], rather than copied by renumbering first. Nothing else
+  sees them in between, and they are removed once written. *)
+  let deferred =
+    let instream = null_hash () in
+      iter (fun (_, objs) -> iter (fun o -> Hashtbl.replace instream o ()) objs) objects_for_streams;
+      Pdf.renumber_in_place ~defer:(Hashtbl.mem instream) changetable pdf
+  in
   (* Apply the changes to objects_for_streams *)
   let renumbered_objects_for_streams =
     combine
@@ -514,7 +548,7 @@ let reinstate_object_streams compress we_will_be_encrypting pdf =
       (map_lol (Hashtbl.find changetable) (map snd objects_for_streams))
   in
   (* Now build the object streams and bake them into the PDF *)
-  bake_object_streams compress pdf renumbered_objects_for_streams;
+  bake_object_streams ~deferred compress pdf renumbered_objects_for_streams;
   renumbered_objects_for_streams
 
 (* Build the xref stream from collected data. The input xref positions 1..n and

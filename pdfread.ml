@@ -1135,6 +1135,26 @@ let parse ?(failure_is_ok = false) lexemes =
 let parse_single_object s =
   snd (parse (lex_object_at true (Pdfio.input_of_string s) true (fun _ -> (0, Pdf.Null)) (fun _ -> [])))
 
+(* Run [f] with a larger minor heap if [size], the decoded length of an object
+stream, is large. Such a stream may hold very large objects, such as arrays of
+hundreds of thousands of elements. Lexing and parsing one makes lists which
+die young but are too long for the default minor heap, so they are promoted and
+the major collector must deal with them: on one such file this more than
+doubled the time to read it. Smaller streams, which ordinary files have, are
+left alone, so they pay nothing. The previous size is restored afterwards. *)
+let large_objstm_size = 4 * 1024 * 1024
+let large_objstm_minor_heap_words = 8 * 1024 * 1024
+
+let with_large_minor_heap size f =
+  let minor = (Gc.get ()).Gc.minor_heap_size in
+    if size < large_objstm_size || minor >= large_objstm_minor_heap_words then f () else
+      begin
+        Gc.set {(Gc.get ()) with Gc.minor_heap_size = large_objstm_minor_heap_words};
+        Fun.protect
+          ~finally:(fun () -> Gc.set {(Gc.get ()) with Gc.minor_heap_size = minor})
+          f
+      end
+
 (* Given an object stream pdfobject and a list of object indexes to extract,
  return an [(int * Pdf.objectdata) list] representing those object number,
  lexeme pairs - assuming they exist! *)
@@ -1170,6 +1190,7 @@ let lex_stream_object
             begin match stmobj with
             | Pdf.Stream {contents = _, Pdf.Got raw} ->
               let i = input_of_bytes raw in
+                with_large_minor_heap (bytes_size raw) (fun () ->
                 begin try
                   (* Read index. *)
                   let rawnums = ref [] in
@@ -1216,7 +1237,7 @@ let lex_stream_object
                     raise
                       (Pdf.PDFError
                         (Pdf.input_pdferror i "unexpected objstream end"))
-                end
+                end)
           | _ ->
               raise
                 (Pdf.PDFError
