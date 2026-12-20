@@ -64,10 +64,11 @@ and the ISO standard for PDF:
 Acknowledgments
 ---
 
-The file [miniz.c](miniz.c) is a (very slightly modified) version of the
-miniz.c zlib implementation by Rich Geldreich, available here:
+The files [miniz.c](miniz.c) and [miniz.h](miniz.h) are a very slightly
+modified amalgamated release (currently 3.1.2) of the miniz zlib implementation
+by Rich Geldreich, available here:
 
-[http://code.google.com/p/miniz/](http://code.google.com/p/miniz/)
+[https://github.com/richgel999/miniz](https://github.com/richgel999/miniz)
 
 The files [flatestubs.c](flatestubs.c), [pdfflate.ml](pdfflate.ml) and
 [pdfflate.mli](pdfflate.mli) are a slightly modified version of some parts of

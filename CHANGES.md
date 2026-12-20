@@ -8,9 +8,10 @@
   were written as garbage (e.g 1e20 as -1).
 - Encryption keys, salts and initialisation vectors now come from
   the operating system's cryptographically secure random number generator
-  (new C stub stubs-random.c), rather than OCaml's Random module, which is
-  not cryptographically secure.
+  (new C stub stubs-random.c).
 - Pdfdate.date_of_string lost a time zone offset given as hours only
+- Update miniz to 3.1.2 (fixes a possible infinite loop on malformed flate data)
+- Fix memory leak when a flate-compressed inline image was truncated or malformed
 
 ## 2.9.4 (December 2026)
 

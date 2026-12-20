@@ -58,8 +58,14 @@ let compress ?(level = 6) ?(header = true) ?stream refill flush =
     flush outbuf used_out;
     if not finished then compr_finish()
   in
-    compr 0 0;
-    match stream with None -> deflate_end zs | _ -> ()
+    (* A stream we made ourselves is freed even if refill, flush or deflate
+       raises, since its C state lies outside the OCaml heap. *)
+    match stream with
+    | Some _ -> compr 0 0
+    | None ->
+        match compr 0 0 with
+        | () -> deflate_end zs
+        | exception e -> deflate_end zs; raise e
 
 let uncompress ?(header = true) ?stream refill flush =
   let inbuf = Bytes.create buffer_size
@@ -85,5 +91,9 @@ let uncompress ?(header = true) ?stream refill flush =
     flush outbuf used_out;
     if not finished then uncompr_finish false
   in
-    uncompr 0 0;
-    match stream with None -> inflate_end zs | _ -> ()
+    match stream with
+    | Some _ -> uncompr 0 0
+    | None ->
+        match uncompr 0 0 with
+        | () -> inflate_end zs
+        | exception e -> inflate_end zs; raise e
