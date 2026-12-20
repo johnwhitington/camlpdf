@@ -852,7 +852,7 @@ let rec putval b bs n =
   | 0 -> ()
   | _ ->
       let bit =
-        if land32 n (i32ofi (1 lsl (bs - 1))) > 0l then 1 else 0
+        if land32 n (i32ofi (1 lsl (bs - 1))) <> 0l then 1 else 0
       in
         putbit b bit;
         putval b (bs - 1) n
