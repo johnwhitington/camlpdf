@@ -89,7 +89,7 @@ type composite_CIDfont =
   
 type cmap_encoding =
   | Predefined of string
-  | CMap of Pdfcmap.t
+  | CMap of Pdfcmap.encoding
 
 type font =
   | StandardFont of standard_font * encoding

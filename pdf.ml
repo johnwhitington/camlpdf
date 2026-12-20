@@ -493,8 +493,13 @@ and parse_delayed_object_stream themap objnum streamobjnum pdf objstreamparser =
     let objectsfromstream = objstreamparser streamobjnum indexes in
       iter
         (function (objnum, newobject) ->
-           (* Objects in object streams have generation number zero. *)
-           pdfobjmap_add objnum newobject 0 pdf.objects.pdfobjects)
+           (* Only an object not yet read is filled in: one replaced or removed
+           since the document was read must stay so. Objects in object streams
+           have generation number zero. *)
+           match pdfobjmap_find_opt objnum pdf.objects.pdfobjects with
+           | Some (ToParseFromObjectStream _) ->
+               pdfobjmap_add objnum newobject 0 pdf.objects.pdfobjects
+           | _ -> ())
         objectsfromstream;
       (* Not removeobj: this is housekeeping, not a change to the document, so
       it must not be logged. An incremental update which freed the object

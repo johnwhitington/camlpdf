@@ -14,7 +14,14 @@ Copyright Coherent Graphics Ltd 2007 - 2026. Released under the LGPL with
 special linking exception. See "LICENSE" for details.
 
 See also original copyright and/or license statements in rijndael-alg-fst*,
-sha2*, miniz*, pdfafmdata.ml, and compresssor.
+sha2*, miniz*, pdfafmdata.ml, pdfcmapdata.ml, pdfpredefinedcmaps.ml, and
+compressor.
+
+The predefined CMaps in [compressor/cmaps](compressor/cmaps), compiled into
+pdfpredefinedcmaps.ml, are from Adobe's
+[cmap-resources](https://github.com/adobe-type-tools/cmap-resources), Copyright
+1990-2023 Adobe, and are distributed under the BSD 3-clause licence in
+[compressor/cmaps/LICENSE.md](compressor/cmaps/LICENSE.md).
 
 To Build
 ---

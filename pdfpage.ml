@@ -1063,16 +1063,20 @@ let fixup_duplicate_annots pdf =
       pages
   in
   (* Make a minimal mapping (serial number, old annot number, new annot number) which could de-duplicate them *)
-  let seen = ref [] in
+  (* The annotations of the pages so far, old and new numbers alike. A hash
+  table, since there may be hundreds of thousands. A page's own annotations are
+  added only once the page is done. *)
+  let seen = Hashtbl.create 1024 in
   let to_copy = ref [] in
   let new_annots =
     map
       (fun annots ->
          (* Assume no duplicates in the list. *)
          let new_annots =
-           map (fun i -> if not (mem i !seen) then i else (incr src; to_copy := (i, !src)::!to_copy; !src)) annots
+           map (fun i -> if not (Hashtbl.mem seen i) then i else (incr src; to_copy := (i, !src)::!to_copy; !src)) annots
          in
-           seen := annots @ new_annots @ !seen;
+           iter (fun i -> Hashtbl.replace seen i ()) annots;
+           iter (fun i -> Hashtbl.replace seen i ()) new_annots;
            new_annots)
       existing_annots
   in
@@ -1093,7 +1097,7 @@ let fixup_duplicate_annots pdf =
   let fixup_link n obj assoc =
     match Pdf.lookup_immediate n obj with
     | Some (Pdf.Indirect i) ->
-        begin match List.assoc_opt i assoc with
+        begin match Hashtbl.find_opt assoc i with
         | Some t -> Pdf.add_dict_entry obj n (Pdf.Indirect t)
         | None -> obj
         end
@@ -1101,7 +1105,10 @@ let fixup_duplicate_annots pdf =
   in
   iter2
     (fun e n ->
-      let assoc = combine e n in
+      (* Old to new numbers for this page. Where an old number appears twice,
+      the first wins, as List.assoc_opt on [combine e n] would give. *)
+      let assoc = Hashtbl.create (length e) in
+      iter2 (fun o n -> if not (Hashtbl.mem assoc o) then Hashtbl.add assoc o n) e n;
       iter
         (fun on ->
            let obj = Pdf.lookup_obj pdf on in

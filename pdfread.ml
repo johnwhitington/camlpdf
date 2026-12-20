@@ -2241,10 +2241,12 @@ let rec advance_to_integer i =
        (* If no progress at all, bail out. *)
        if i.pos_in () > p then advance_to_integer i
 
-(* Read the actual objects, in order. *)
+(* Read the actual objects, in order. The result is a table from object number
+to object. Where a number appears more than once, the last one in the file
+wins. *)
 let read_malformed_pdf_objects i =
   if !read_debug then flprint "read_debug is true\n";
-  let objs = ref [] in
+  let objs = Hashtbl.create 1024 in
     (* Can't just test i.pos_in () < i.in_channel_length because of set_offset! *)
     while let x = i.input_char () in rewind i; x <> None do
       let c = i.pos_in () in
@@ -2260,7 +2262,7 @@ let read_malformed_pdf_objects i =
             if !read_debug then Pdfe.log (Printf.sprintf "Got object %i ok\n" objnum);
             (*if !read_debug then Printf.printf "Got object %i, which is %s ok\n"
                 objnum (Pdfwrite.string_of_pdf obj);*)
-            if objnum > 0 && objnum < max_int then objs := add objnum obj !objs;
+            if objnum > 0 && objnum < max_int then Hashtbl.replace objs objnum obj;
             advance_to_integer i; (* find next possible object *)
             if i.pos_in () = c then ignore (input_line i) (* no progress. *)
         with
@@ -2277,7 +2279,7 @@ let read_malformed_pdf_objects i =
                   fin := starts_with "endobj" l || starts_with "jbodne" (implode (rev (explode l)))
               done
     done;
-    !objs
+    objs
 
 let read_malformed_pdf upw opw i =
   Pdfe.log (Printf.sprintf
@@ -2288,10 +2290,11 @@ let read_malformed_pdf upw opw i =
   let major, minor = read_header i in
     if !read_debug then flprint "Finished reading malformed header\n";
     i.Pdfio.seek_in 0;
+    let table = read_malformed_pdf_objects i in
     let objects =
-      map
-        (function (objnum, obj) -> (objnum, (Pdf.Parsed obj, 0)))
-        (read_malformed_pdf_objects i)
+      sort
+        (fun (a, _) (b, _) -> compare (a : int) b)
+        (Hashtbl.fold (fun objnum obj l -> (objnum, (Pdf.Parsed obj, 0))::l) table [])
     in
       Pdfe.log (Printf.sprintf "Read %i objects\n" (length objects));
       let trailerdict, root =
@@ -2304,8 +2307,8 @@ let read_malformed_pdf upw opw i =
             (fun td ->
               match lookup "/Root" td with
               | Some (Pdf.Indirect i) ->
-                  begin match lookup i objects with
-                  | Some ((Pdf.Parsed (Pdf.Dictionary _), _)) ->
+                  begin match Hashtbl.find_opt table i with
+                  | Some (Pdf.Dictionary _) ->
                       trailerdict := td;
                       root := i
                   | _ -> () 
