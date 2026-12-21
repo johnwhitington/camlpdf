@@ -180,6 +180,10 @@ val lookup_fail : string -> (t -> string -> pdfobject -> pdfobject)
 (** Same, but with customised exception. *)
 val lookup_exception : exn -> t -> string -> pdfobject -> pdfobject
 
+(** Number of pages in a document, found by walking the page tree. Raises
+[PDFError] if the page tree is malformed or cyclic. *)
+val page_count : t -> int
+
 (** [lookup_direct doc key dict] looks up the key, resolving indirections at
     source and destination, returning an option type. *) 
 val lookup_direct : t -> string -> pdfobject -> pdfobject option
@@ -419,8 +423,43 @@ decrypted, as [getstream] does. Uses nothing but its arguments, so may be run on
 any domain. *)
 val process_deferred_cryption : toget_crypt -> Pdfio.bytes -> Pdfio.bytes
 
-(* For inter-module recursion within CamlPDF, hence undocumented. *)
-val string_of_pdf : (pdfobject -> string) ref
+(** {2 Converting PDF objects to strings} *)
+
+(** Calculate a string of a pdf object. *)
+val string_of_pdf : pdfobject -> string
+
+(** Calculate a string of a pdf object, but include binary data too. *)
+val string_of_pdf_including_data : pdfobject -> string
+
+(** For debug, print out the PDF's objects to standard output. *)
+val debug_whole_pdf : t -> unit
+
+(** Convert a PDF string to Hex PDF string representation *)
+val make_hex_pdf_string : string -> string
+
+(** PDF requires floats to be converted to strings in a particular way (for example, avoiding scientific notation). *)
+val format_real : float -> string
+
+(** The same as [string_of_int], but faster. *)
+val format_int : int -> string
+
+(** Convert an internal string to PDF string format. *)
+val make_pdf_string : string -> string
+
+(** Convert an internal name (beginning with '/') to PDF name syntax, escaping
+characters with #xx where required. *)
+val make_pdf_name : string -> string
+
+(**/**)
+
+(* Used by Pdfwrite. *)
+type writeout =
+  | WString of string
+  | WStream of stream
+
+val strings_of_pdf :
+  ?hex:bool -> ?renumber:(int -> pdfobject) ->
+  (writeout -> unit) -> (int, int) Hashtbl.t -> pdfobject -> unit
 
 val transform_rect : t -> Pdftransform.transform_matrix -> pdfobject -> pdfobject
 

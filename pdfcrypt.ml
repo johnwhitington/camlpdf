@@ -128,9 +128,6 @@ flprint "END_AUTHENTICATE_USER\n";*)
 
 (* Decrypt a PDF file, given the user password. *)
 
-(* For debug. Filled in by Pdfwrite *)
-let string_of_pdf : (Pdf.pdfobject -> string) ref = ref (function _ -> "")
-
 
 
 (* Objects which came from an object stream have been decrypted with it, and
@@ -692,6 +689,15 @@ let get_encryption_values pdf =
                 if ue <> None then Printf.printf "ue = %s\n" (printable_of_string (unopt ue));
                 if oe <> None then Printf.printf "oe = %s\n" (printable_of_string (unopt oe));*)
                 crypt_type, u, o, p, id, ue, oe
+
+(* Encryption methods, for writing. Re-exported by Pdfwrite. *)
+type encryption_method =
+  | PDF40bit
+  | PDF128bit
+  | AES128bit of bool (* true = encrypt metadata, false = don't. *)
+  | AES256bit of bool (* as above *)
+  | AES256bitISO of bool (* as above *)
+  | AlreadyEncrypted (* Used as a flag to prevent garbage collection *)
 
 (* Permissions *)
 type permission =

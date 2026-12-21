@@ -191,42 +191,7 @@ let pages_of_pagetree pdf =
     in
       find_pages pages pdf None None Rotate0
 
-let rec find_pages_quick count pages pdf =
-  match count with 10000 -> raise (Pdf.PDFError "cycle in page tree") | _ -> 
-  match pages with Pdf.Null -> 0 | _ ->
-  match Pdf.lookup_direct pdf "/Type" pages with
-  | Some (Pdf.Name "/Pages") | None ->
-      begin match
-        Pdf.lookup_fail "No /Kids in page tree" pdf "/Kids" pages
-      with
-      | Pdf.Array kids ->
-          let kids =
-            map
-              (function
-               | Pdf.Indirect k ->
-                   (try Pdf.lookup_obj pdf k with
-                     Not_found -> raise (Pdf.PDFError "missing kid\n"))
-               | Pdf.Dictionary d -> Pdf.Dictionary d (* malformed, but we allow *)
-               | x -> raise (Pdf.PDFError "malformed kid\n"))
-              kids
-          in
-            sum (map (fun k -> find_pages_quick (count + 1) k pdf) kids)
-      | _ -> raise (Pdf.PDFError "Malformed /Kids in page tree node")
-      end
-  | Some _ -> 1
-
-let pages_of_pagetree_quick pdf =
-  let document_catalog =
-    try Pdf.lookup_obj pdf pdf.Pdf.root with
-      Not_found -> raise (Pdf.PDFError "/Root entry is incorrect")
-  in 
-    let pages =
-      Pdf.lookup_fail "No or malformed /Pages" pdf "/Pages" document_catalog
-    in
-      find_pages_quick 0 pages pdf
-
-let endpage pdf =
-  pages_of_pagetree_quick pdf
+let endpage = Pdf.page_count
 
 let endpage_fast pdf =
   let document_catalog =
@@ -239,10 +204,6 @@ let endpage_fast pdf =
     match Pdf.lookup_direct pdf "/Count" pages with
     | Some (Pdf.Integer i) -> i
     | _ -> 0
-
-let _ =
-  Pdfread.endpage := endpage;
-  Pdfst.endpage := endpage
 
 (* Make a collection of pages capable of being merged -- in other words rename
 their resources so as not to clash. *)

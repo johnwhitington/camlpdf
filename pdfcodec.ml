@@ -1386,8 +1386,6 @@ let decode_pdfstream_onestage ?jbig2dec pdf stream =
           stream_contents := (Pdf.Dictionary d', Pdf.Got stream')
   | _ -> raise (Pdf.PDFError "Pdf.decode_pdfstream: not a valid Stream")
 
-let string_of_pdf = ref (fun _ -> "")
-
 (* Decode until there's nothing left to do. *)
 let rec decode_pdfstream ?jbig2dec pdf = function
   | Pdf.Stream {contents = d, _} as stream ->
@@ -1399,7 +1397,7 @@ let rec decode_pdfstream ?jbig2dec pdf = function
               decode_pdfstream_onestage ?jbig2dec pdf stream;
               match stream with
               | Pdf.Stream {contents = d', _} ->
-                  if !string_of_pdf d = !string_of_pdf d' then () else
+                  if Pdf.string_of_pdf d = Pdf.string_of_pdf d' then () else
                   decode_pdfstream ?jbig2dec pdf stream
               | _ -> assert false
             end

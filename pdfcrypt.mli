@@ -18,6 +18,18 @@ first 127 bytes of such a password are used. *)
 (** If this is set, various debug is produced on standard output. On startup, is set to false *)
 val crypt_debug : bool ref
 
+(** Encryption methods. The boolean for [AES128bit], [AES256bit] and
+[AES256BitISO] indicates encryption of metadata or lack thereof.
+[AlreadyEncrypted] is used internally by {!Pdfwrite}. Re-exported as
+{!Pdfwrite.encryption_method}. *)
+type encryption_method =
+  | PDF40bit
+  | PDF128bit
+  | AES128bit of bool
+  | AES256bit of bool
+  | AES256bitISO of bool
+  | AlreadyEncrypted
+
 (* Permissions. *)
 type permission =
   | NoEdit 
@@ -71,9 +83,6 @@ document after the rest of it has been encrypted. *)
 val encrypt_object : string -> Pdf.t -> int -> Pdf.pdfobject -> Pdf.pdfobject
 
 (**/**)
-
-(* For inter-module recursion...*)
-val string_of_pdf : (Pdf.pdfobject -> string) ref
 
 (** Just decrypt a single stream, given the user password, and pdf. This is used
 to decrypt cross-reference streams during the reading of a file -- the PDF is

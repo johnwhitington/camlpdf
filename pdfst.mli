@@ -22,6 +22,3 @@ val renumber_parent_trees : Pdf.t list -> unit
     ?add_toplevel_document is true (default false) a PDF/UA-2-style top-level
     /Document will be added to the structure tree. *)
 val merge_structure_trees : ?add_toplevel_document:bool -> Pdf.t -> Pdf.t list -> int option
-
-(**/**)
-val endpage : (Pdf.t -> int) ref

@@ -115,9 +115,9 @@ let find_eof i =
 let string_of_lexeme = function
   | LexNull -> "null"
   | LexBool b -> string_of_bool b
-  | LexInt i -> Pdfwrite.format_int i
-  | LexReal f -> Pdfwrite.format_real f
-  | LexString s -> Pdfwrite.make_pdf_string s
+  | LexInt i -> Pdf.format_int i
+  | LexReal f -> Pdf.format_real f
+  | LexString s -> Pdf.make_pdf_string s
   | LexName s -> s
   | LexLeftSquare -> "["
   | LexRightSquare -> "]"
@@ -1194,7 +1194,7 @@ let parse_finish ?(failure_is_ok = false) q =
       Pdfe.log "Unable to parse object:\n";
         iter
           (function
-              Parsed p -> Pdfe.log (Printf.sprintf "%S\n" (Pdfwrite.string_of_pdf p))
+              Parsed p -> Pdfe.log (Printf.sprintf "%S\n" (Pdf.string_of_pdf p))
             | Lexeme l -> Pdfe.log (Printf.sprintf "%S\n" (string_of_lexeme l)))
           l;
       raise (Pdf.PDFError "Could not extract object")
@@ -1323,7 +1323,7 @@ let lex_stream_object
         raise
           (Pdf.PDFError
             (Pdf.input_pdferror i (Printf.sprintf "lex_stream_object: not a stream, but %s\n"
-                                   (Pdfwrite.string_of_pdf stmobj))));
+                                   (Pdf.string_of_pdf stmobj))));
 
 (* Cross-reference tables *)
 
@@ -1851,8 +1851,8 @@ let read_pdf ?revision user_pw owner_pw opt i =
             (Printf.sprintf "skipped %b, prev %b, trailerdict_current = %s (= %s)\n"
               skipped
               (not (None = Pdf.lookup_immediate "/Prev" (Pdf.Dictionary trailerdict_current)))
-              (Pdfwrite.string_of_pdf (Pdf.Dictionary trailerdict_current))
-              (Pdfwrite.string_of_pdf (Pdf.Dictionary (sanitize_trailerdict 0 trailerdict_current)))
+              (Pdf.string_of_pdf (Pdf.Dictionary trailerdict_current))
+              (Pdf.string_of_pdf (Pdf.Dictionary (sanitize_trailerdict 0 trailerdict_current)))
              );*)
           begin match skipped, Pdf.lookup_immediate "/Prev" (Pdf.Dictionary trailerdict_current) with
             true, None -> raise (Pdf.PDFError "Requested revision does not exist.") (* Do not alter this string. *)
@@ -1862,7 +1862,7 @@ let read_pdf ?revision user_pw owner_pw opt i =
             (*Pdfe.log (Printf.sprintf "Revision %s, Root presence %b, current trailerdict %s\n"
               (match revision with None -> "None" | Some n -> string_of_int n)
               (match lookup "/Root" trailerdict_current with None -> false | _ -> true)
-              (Pdfwrite.string_of_pdf (Pdf.Dictionary trailerdict_current)));*)
+              (Pdf.string_of_pdf (Pdf.Dictionary trailerdict_current)));*)
             begin match revision, lookup "/Root" trailerdict_current with
             | Some r, Some _ when r = !current_revision ->
                 trailerdict := trailerdict_current;
@@ -1924,7 +1924,7 @@ let read_pdf ?revision user_pw owner_pw opt i =
       else
       if !read_debug then
         (Pdfe.log (Printf.sprintf "*** READ %i XREF entries\n" xrefs.count));
-      (*Pdfe.log (Printf.sprintf "final trailerdict: %s\n" (Pdfwrite.string_of_pdf (Pdf.Dictionary !trailerdict)));*)
+      (*Pdfe.log (Printf.sprintf "final trailerdict: %s\n" (Pdf.string_of_pdf (Pdf.Dictionary !trailerdict)));*)
       let root =
         match lookup "/Root" !trailerdict with
         | Some (Pdf.Indirect i) ->
@@ -2157,7 +2157,7 @@ let read_pdf ?revision user_pw owner_pw opt i =
             if !read_debug then
               begin
                 Pdfe.log "Done reading PDF file.\n";
-                (*Pdfwrite.debug_whole_pdf pdf;*)
+                (*Pdf.debug_whole_pdf pdf;*)
                 match Pdf.lookup_direct pdf "/Encrypt" pdf.Pdf.trailerdict with
                 | Some _ -> Pdfe.log "***File is encrypted\n" | _ -> ()
               end;
@@ -2261,7 +2261,7 @@ let read_malformed_pdf_objects i =
           in
             if !read_debug then Pdfe.log (Printf.sprintf "Got object %i ok\n" objnum);
             (*if !read_debug then Printf.printf "Got object %i, which is %s ok\n"
-                objnum (Pdfwrite.string_of_pdf obj);*)
+                objnum (Pdf.string_of_pdf obj);*)
             if objnum > 0 && objnum < max_int then Hashtbl.replace objs objnum obj;
             advance_to_integer i; (* find next possible object *)
             if i.pos_in () = c then ignore (input_line i) (* no progress. *)
@@ -2299,7 +2299,7 @@ let read_malformed_pdf upw opw i =
       Pdfe.log (Printf.sprintf "Read %i objects\n" (length objects));
       let trailerdict, root =
         if !read_debug then
-          iter (fun td -> Pdfe.log (Printf.sprintf "trailerdict is %s\n" (Pdfwrite.string_of_pdf (Pdf.Dictionary td)))) trailerdicts;
+          iter (fun td -> Pdfe.log (Printf.sprintf "trailerdict is %s\n" (Pdf.string_of_pdf (Pdf.Dictionary td)))) trailerdicts;
         (* Select best trailerdict. Most recent one which has a dictionary as a root. *)
         let trailerdict = ref [] in
         let root = ref ~-1 in
@@ -2335,7 +2335,7 @@ let read_malformed_pdf upw opw i =
             Pdf.first_xref = 0;
             Pdf.revision_read = 1}
          in
-           if !read_debug then Pdfwrite.debug_whole_pdf pdf;
+           if !read_debug then Pdf.debug_whole_pdf pdf;
            pdf
 
 let report_read_error i e e' =
@@ -2351,8 +2351,6 @@ let report_read_error i e e' =
                final error was \n%s\n\n"
                (Printexc.to_string e)
                (Printexc.to_string e'))))
-
-let endpage = ref (fun _ -> 0)
 
 (* The /Size of the trailer dictionary, or cross-reference stream dictionary, of
 the cross-reference section at byte offset [pos] in file [filename]. Used when
@@ -2381,8 +2379,6 @@ let trailer_size_at filename pos =
                | _ -> None
          with
            _ -> None)
-
-let () = Pdfwrite.trailer_size_at := trailer_size_at
 
 (* The malformed file reader reconstructs the latest revision only, so it must
 not be used when an earlier one was asked for: we would silently return the
@@ -2415,7 +2411,7 @@ let read_pdf revision upw opw opt i =
              reader can't cope with objstms (none can) and it messes up the
              retrieval of inencryption information in cpdf -info for files
              which require a password even to read an object stream. *)
-          if Hashtbl.length r.Pdf.objects.Pdf.object_stream_ids = 0 then ignore (!endpage r);
+          if Hashtbl.length r.Pdf.objects.Pdf.object_stream_ids = 0 then ignore (Pdf.page_count r);
           r
       with
       | Pdf.PDFError s as e
@@ -2437,7 +2433,7 @@ let read_pdf revision upw opw opt i =
               try
                 let r = read_malformed_pdf upw opw i in
                 (* As above, but this time it triggers checks for cyclic page trees etc. *)
-                ignore (!endpage r);
+                ignore (Pdf.page_count r);
                 (* If the operation is Revisions, return 1. *)
                 if revision = Some ~-1 then raise (Revisions 1);
                 r
@@ -2445,7 +2441,7 @@ let read_pdf revision upw opw opt i =
                 report_read_error i e e'
              end
   in
-    if !read_debug then Pdfwrite.debug_whole_pdf r;
+    if !read_debug then Pdf.debug_whole_pdf r;
     r
 
 (* Read a PDF into memory, including its streams. *)
@@ -2481,8 +2477,8 @@ let what_encryption pdf =
   if Pdfcrypt.is_encrypted pdf then
     let crypt, _, _, _, _, _, _ = Pdfcrypt.get_encryption_values pdf in
       match crypt with
-      | Pdfcryptprimitives.ARC4 (40, _) -> Some (Pdfwrite.PDF40bit)
-      | Pdfcryptprimitives.ARC4 (128, _) -> Some (Pdfwrite.PDF128bit)
+      | Pdfcryptprimitives.ARC4 (40, _) -> Some (Pdfcrypt.PDF40bit)
+      | Pdfcryptprimitives.ARC4 (128, _) -> Some (Pdfcrypt.PDF128bit)
       | Pdfcryptprimitives.AESV2 | Pdfcryptprimitives.AESV3 _ ->
           let metadata =
             match Pdf.lookup_direct pdf "/Encrypt" pdf.Pdf.trailerdict with
@@ -2496,9 +2492,9 @@ let what_encryption pdf =
             | _ -> assert false
           in
             begin match crypt with
-            | Pdfcryptprimitives.AESV2 -> Some (Pdfwrite.AES128bit metadata)
-            | Pdfcryptprimitives.AESV3 false -> Some (Pdfwrite.AES256bit metadata)
-            | Pdfcryptprimitives.AESV3 true -> Some (Pdfwrite.AES256bitISO metadata)
+            | Pdfcryptprimitives.AESV2 -> Some (Pdfcrypt.AES128bit metadata)
+            | Pdfcryptprimitives.AESV3 false -> Some (Pdfcrypt.AES256bit metadata)
+            | Pdfcryptprimitives.AESV3 true -> Some (Pdfcrypt.AES256bitISO metadata)
             | _ -> assert false
             end
       | _ -> None

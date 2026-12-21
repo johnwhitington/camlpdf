@@ -52,7 +52,7 @@ example, if this function returns 3, then appropriate values to pass to
 val revisions : Pdfio.input -> int
 
 (** Return encryption method in use *)
-val what_encryption : Pdf.t -> Pdfwrite.encryption_method option
+val what_encryption : Pdf.t -> Pdfcrypt.encryption_method option
 
 (** Return list of permissions *)
 val permissions : Pdf.t -> Pdfcrypt.permission list
@@ -117,4 +117,7 @@ val print_lexeme : Pdfgenlex.t -> unit
 
 (**/**)
 
-val endpage : (Pdf.t -> int) ref
+(* Given a filename and the byte offset of a cross-reference section, the /Size
+of its trailer dictionary (or cross-reference stream dictionary). Used by
+Pdfwrite when writing an incremental update. *)
+val trailer_size_at : string -> int -> int option

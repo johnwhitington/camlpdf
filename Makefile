@@ -1,7 +1,7 @@
 # Build the camlpdf library as byte code and, if available, native code
 PDFMODS = pdfe pdfutil pdfio pdftransform pdfunits pdfpaper \
-  pdfcryptprimitives pdf pdfflate pdfcodec pdfglyphlist pdfcrypt pdfwrite pdfgenlex \
-  pdfread pdfjpeg pdfops pdfdest pdfmarks pdfpagelabels pdftree pdfst pdfpage \
+  pdfcryptprimitives pdf pdfflate pdfcodec pdfglyphlist pdfcrypt pdfgenlex pdfread \
+  pdfwrite pdfjpeg pdfops pdfdest pdfmarks pdfpagelabels pdftree pdfst pdfpage \
   pdfannot pdffun pdfspace pdfimage pdfafm pdfafmdata pdfcmapdata pdfpredefinedcmaps \
   pdfcmap pdftext pdfstandard14 pdfdate pdfocg pdfmerge pdflinearize
 

@@ -24,314 +24,21 @@ let write_xrefs xrefs i =
   i.output_string "0000000000 65535 f \n";
   iter (output_string_of_xref i) xrefs
 
-(* Convert a string to one suitable for output. *)
-let b = Buffer.create 30
-
-let make_pdf_string s =
-  Buffer.clear b;
-  Buffer.add_char b '(';
-  String.iter
-    (function
-       | ('(' | ')' | '\\') as c -> Buffer.add_char b '\\'; Buffer.add_char b c
-       | '\n' -> Buffer.add_char b '\\'; Buffer.add_char b 'n'
-       | '\r' -> Buffer.add_char b '\\'; Buffer.add_char b 'r'
-       | '\t' -> Buffer.add_char b '\\'; Buffer.add_char b 't'
-       | '\b' -> Buffer.add_char b '\\'; Buffer.add_char b 'b'
-       | '\012' -> Buffer.add_char b '\\'; Buffer.add_char b 'f'
-       | c -> Buffer.add_char b c)
-    s;
-  Buffer.add_char b ')';
-  Buffer.contents b
-
-let make_hex_pdf_string s =
-  Buffer.clear b;
-  Buffer.add_char b '<';
-  String.iter (fun c -> Buffer.add_string b (Printf.sprintf "%02x" (int_of_char c))) s;
-  Buffer.add_char b '>';
-  Buffer.contents b
-
-(* We have two kinds of flat data to write: Strings and streams (we cannot
-represent streams as strings, since there is a langauge limit on the length of
-strings. *)
-type writeout =
+(* Converting objects to strings lives in Pdf, so that modules before this one
+can use it. These are re-exported for compatibility. *)
+type writeout = Pdf.writeout =
   | WString of string
   | WStream of Pdf.stream
 
-(* Format a real number.
-
-We want real numbers with no exponents (format compliance), and no trailing
-zeroes (compactness). Whole numbers are written as integers. Those outside the
-range of an OCaml int (on any platform: numbers beyond it are read as floats so
-that they are preserved) cannot go through int_of_float, which would overflow,
-so are written out in full with "%.0f", which is exact. The same is done for
-any other number which "%.12g" would give an exponent. PDF has no syntax for
-NaN or infinity, so NaN is written as 0, and an infinity as the largest real
-allowed by the implementation limits of the PDF standard. *)
-
-let max_int_float = float_of_int max_int (* 2^62 or 2^30: exactly representable *)
-let min_int_float = float_of_int min_int
-
-let pdf_max_real = 3.403e38
-
-external format_float: string -> float -> string
-  = "caml_format_float"
-
-(* The same as string_of_int, but faster, since string_of_int goes through C's
-sprintf. min_int, which has no positive counterpart, is left to string_of_int. *)
-let format_int n =
-  if n = min_int then string_of_int n else
-    let a = if n < 0 then ~-n else n in
-    let rec digits a k = if a < 10 then k else digits (a / 10) (k + 1) in
-    let sign = if n < 0 then 1 else 0 in
-    let len = sign + digits a 1 in
-    let b = Bytes.create len in
-    let a = ref a in
-      for j = len - 1 downto sign do
-        Bytes.set b j (Char.unsafe_chr (48 + !a mod 10));
-        a := !a / 10
-      done;
-      if sign = 1 then Bytes.set b 0 '-';
-      Bytes.unsafe_to_string b
-
-(* A fast path for "%.12g", which is slow, giving exactly the same result. For
-a non-integer x with |x| >= 0.0001, find the least k >= 1 such that m / 10^k = x,
-where m is the integer nearest to |x| * 10^k, and m has at most twelve digits.
-Since m and 10^k are exactly representable and division is correctly rounded, x
-is then the double nearest to m * 10^-k, so within a relative 2^-53 of it. That
-is far closer than the spacing of twelve-digit decimals, so "%.12g", which rounds
-x to twelve significant digits, gives exactly m * 10^-k: the digits of m with a
-point inserted k places from the right. Since k is the least, the last digit is
-not zero, and since x is not an integer, m * 10^-k is not either. No exponent
-appears, since 0.0001 <= m * 10^-k < 10^11. On a platform with a smaller int,
-m is limited to below max_int. If there is no such k, the caller uses "%.12g". *)
-
-let fast_format_limit = Float.min 1e12 max_int_float
-
-let fast_format_pow10 = Array.init 12 (fun k -> float_of_string ("1e" ^ string_of_int k))
-
-(* Find k, or return 0 if there is none. ax is |x|. *)
-let rec fast_format_places ax k =
-  if k > 11 then 0 else
-    let p = fast_format_pow10.(k) in
-    let m = Float.round (ax *. p) in
-      if m >= fast_format_limit then 0
-      else if m /. p = ax then k
-      else fast_format_places ax (k + 1)
-
-let fast_format x k =
-  let ax = Float.abs x in
-  let m = int_of_float (Float.round (ax *. fast_format_pow10.(k))) in
-  let intpart = ref m in
-    for _ = 1 to k do intpart := !intpart / 10 done;
-    let istr = format_int !intpart in
-    let sign = if x < 0. then 1 else 0 in
-    let li = String.length istr in
-    let b = Bytes.create (sign + li + 1 + k) in
-      if sign = 1 then Bytes.set b 0 '-';
-      Bytes.blit_string istr 0 b sign li;
-      Bytes.set b (sign + li) '.';
-      let f = ref m in
-        for j = k - 1 downto 0 do
-          Bytes.set b (sign + li + 1 + j) (Char.unsafe_chr (48 + !f mod 10));
-          f := !f / 10
-        done;
-        Bytes.unsafe_to_string b
-
-let format_finite_real x =
-  if Float.is_integer x then
-    if x >= min_int_float && x < max_int_float
-      then format_int (int_of_float x)
-      else format_float "%.0f" x
-  else
-    if x < 0.0001 && x > -. 0.0001 then format_float "%f" x else
-      match fast_format_places (Float.abs x) 1 with
-      | 0 ->
-          let s = format_float "%.12g" x in
-            if String.contains s 'e' then format_float "%.0f" x else s
-      | k -> fast_format x k
-
-let format_real x =
-  match classify_float x with
-  | FP_nan -> "0"
-  | FP_infinite -> format_finite_real (if x > 0. then pdf_max_real else -. pdf_max_real)
-  | FP_normal | FP_subnormal | FP_zero -> format_finite_real x
-
-(* Character codes in a name < 33 or > 126 are replaced with hashed combinations
-(e.g #20 for space). If the name contains the null character, a warning is printed. *)
-let hexchar = function
-  | 0 -> '0' | 1 -> '1' | 2 -> '2' | 3 -> '3' | 4 -> '4' | 5 -> '5' | 6 -> '6'
-  | 7 -> '7' | 8 -> '8' | 9 -> '9' | 10 -> 'A' | 11 -> 'B' | 12 -> 'C'
-  | 13 -> 'D' | 14 -> 'E' | 15 -> 'F'
-  | _ -> raise (Failure "hexchar")
-
-let make_pdf_name_inner b s =
-  for x = 1 to String.length s - 1 do (* skip / *)
-    match String.get s x with
-    | '\000' ->
-      Pdfe.log (Printf.sprintf "Warning: name %S contains the null character\n" s);
-      Buffer.add_string b "#00"
-    | h when h < '\033' || h > '\126' || Pdf.is_delimiter h || h = '#' ->
-      Buffer.add_char b '#';
-      Buffer.add_char b (hexchar ((int_of_char h) / 16));
-      Buffer.add_char b (hexchar ((int_of_char h) mod 16));
-    | h ->
-      Buffer.add_char b h
-  done
-
-(* See if a name needs altering by [make_pdf_name_inner]. We ignore the first
-character, since a '/' is a delimter, and this is fine... *)
-let rec needs_processing_inner s p l =
-  (p <= l - 1) &&
-    (match String.unsafe_get s p with
-    | x when x < '\033' || x > '\126' || Pdf.is_delimiter x || x = '#' -> true
-    | _ -> needs_processing_inner s (p + 1) l)
-
-let needs_processing s =
-  let l = String.length s in
-    if l < 2 then false else
-      needs_processing_inner s 1 l
-
-let b = Buffer.create 30
-
-let make_pdf_name n =
-  if String.length n = 0 || String.unsafe_get n 0 <> '/' then
-    begin
-      Pdfe.log (Printf.sprintf "warning: bad name |%s|\n" n);
-      "/"
-    end
-  else
-    if needs_processing n then
-      begin
-        Buffer.clear b;
-        Buffer.add_char b '/';
-        make_pdf_name_inner b n;
-        Buffer.contents b
-      end
-    else
-      n
-
-(* Calculate a strings and streams representing the given pdf datatype instance,
-assuming it has no unresolved indirect references. If [renumber] is given, each
-reference [n] is written as [renumber n] (see [Pdf.renumber_in_place]). *)
-let rec strings_of_array ?(hex=false) ?renumber f changetable = function
-  | [] -> ()
-  | [x] -> strings_of_pdf ~hex ?renumber f changetable x
-  | h::(h'::_ as tail) ->
-      strings_of_pdf ~hex ?renumber f changetable h;
-      begin match h' with
-        Pdf.Name _ | Pdf.String _ | Pdf.Array _ | Pdf.Dictionary _ -> ()
-      | _ ->
-          match h with
-            Pdf.String _ | Pdf.Array _ | Pdf.Dictionary _ -> ()
-          | _ -> f (WString " ")
-      end;
-      strings_of_array ~hex ?renumber f changetable tail
-
-and strings_of_dictionary ?(hex=false) ?renumber f changetable = function
-  | [] -> ()
-  | [(k, v)] ->
-      f (WString (make_pdf_name k));
-      begin match v with
-        Pdf.Name _ | Pdf.String _ | Pdf.Array _ | Pdf.Dictionary _ -> ()
-      | _ -> f (WString " ")
-      end;
-      strings_of_pdf ~hex:(hex && k = "/ID") ?renumber f changetable v
-  | (k, v)::t ->
-      f (WString (make_pdf_name k));
-      begin match v with
-        Pdf.Name _ | Pdf.String _ | Pdf.Array _ | Pdf.Dictionary _ -> ()
-      | _ -> f (WString " ")
-      end;
-      strings_of_pdf ~hex:(hex && k = "/ID") ?renumber f changetable v;
-      strings_of_dictionary ~hex ?renumber f changetable t
-
-and strings_of_pdf ?(hex=false) ?renumber f changetable = function
-  | Pdf.Null ->  f (WString "null")
-  | Pdf.Boolean b -> f (WString (string_of_bool b))
-  | Pdf.Integer n ->  f (WString (format_int n))
-  | Pdf.Real r -> f (WString (format_real r))
-  | Pdf.String s ->
-      if hex
-        then f (WString (make_hex_pdf_string s))
-        else f (WString (make_pdf_string s))
-  | Pdf.Name n -> f (WString (make_pdf_name n))
-  | Pdf.Array elts ->
-      f (WString "[");
-      strings_of_array ~hex ?renumber f changetable elts;
-      f (WString "]");
-  | Pdf.Dictionary entries ->
-      f (WString "<<");
-      strings_of_dictionary ~hex ?renumber f changetable entries;
-      f (WString ">>");
-  | Pdf.Stream {contents = (dict, Pdf.ToGet t)}
-    when (match Pdf.crypt_of_toget t with Pdf.ToDecrypt _ -> true | _ -> false) ->
-      (* A stream still to be decrypted. Decryption can change its length (AES
-      removes an initialisation vector and padding), so the /Length in the
-      dictionary would be wrong. Decrypt a copy, which corrects the /Length,
-      so that the document doesn't keep the decrypted data. *)
-      let copy = Pdf.Stream (ref (dict, Pdf.ToGet t)) in
-        Pdf.getstream copy;
-        strings_of_pdf ~hex ?renumber f changetable copy
-  | Pdf.Stream {contents = (dict, data)} ->
-      strings_of_pdf ~hex ?renumber f changetable dict;
-      f (WString "\010stream\010");
-      f (WStream data);
-      f (WString "\010endstream");
-  | Pdf.Indirect n ->
-      match renumber with
-      | Some r ->
-          begin match r n with
-          | Pdf.Indirect n' -> f (WString (format_int n')); f (WString " 0 R")
-          | o -> strings_of_pdf ~hex f changetable o
-          end
-      | None ->
-      begin match Hashtbl.find changetable n with
-      | n' ->
-          f (WString (format_int n'));
-          f (WString " 0 R")
-      | exception Not_found ->
-          (* An empty change table means no renumbering. Otherwise it maps
-          every object in the file, so [n] does not exist: the reference is
-          null. Keeping [n] might make it point to whichever object has been
-          renumbered to [n]. *)
-          if Hashtbl.length changetable = 0
-            then (f (WString (format_int n)); f (WString " 0 R"))
-            else f (WString "null")
-      end
-
-(* Produce a single string from a PDF object. *)
-let b = Buffer.create 100
-
-let string_of_pdf s =
-  Buffer.clear b;
-  strings_of_pdf
-    (function (WString x) -> Buffer.add_string b x |  _ -> ())
-    (Hashtbl.create 0)
-    s;
-  Buffer.contents b
-
-let string_of_pdf_including_data s =
-  begin match s with Pdf.Stream _ -> Pdf.getstream s | _ -> () end;
-  Buffer.clear b;
-  strings_of_pdf
-    (function
-     | WString x -> Buffer.add_string b x
-     | WStream stream ->
-         match stream with
-         | Got data -> Buffer.add_string b (string_of_bytes data)
-         | ToGet _ -> Printf.printf "WARNING: toget in string_of_pdf_including_data\n")
-    (Hashtbl.create 0)
-    s;
-  Buffer.contents b
-
-(* Inter-module recursion, for debug *)
-let _ = Pdfcrypt.string_of_pdf := string_of_pdf
-let _ = Pdfcodec.string_of_pdf := string_of_pdf
-let _ = Pdf.string_of_pdf := string_of_pdf
-
-let debug_whole_pdf pdf =
-  Pdfe.log (Printf.sprintf "trailerdict = %s\n" (string_of_pdf pdf.Pdf.trailerdict));
-  Pdf.objiter (fun i o -> Pdfe.log (Printf.sprintf "%i = %s\n" i (string_of_pdf o))) pdf
+let make_pdf_string = Pdf.make_pdf_string
+let make_hex_pdf_string = Pdf.make_hex_pdf_string
+let format_real = Pdf.format_real
+let format_int = Pdf.format_int
+let make_pdf_name = Pdf.make_pdf_name
+let strings_of_pdf = Pdf.strings_of_pdf
+let string_of_pdf = Pdf.string_of_pdf
+let string_of_pdf_including_data = Pdf.string_of_pdf_including_data
+let debug_whole_pdf = Pdf.debug_whole_pdf
 
 let strings_of_pdf_object f (_, pdfobject) n' changetable =
   f (WString (format_int n'));
@@ -349,13 +56,13 @@ let output_stream o s =
   | _ -> raise (Pdf.PDFError "output_stream")
 
 (* Encrypting a PDF while writing *)
-type encryption_method =
+type encryption_method = Pdfcrypt.encryption_method =
   | PDF40bit
   | PDF128bit
-  | AES128bit of bool (* true = encrypt metadata, false = don't. *)
-  | AES256bit of bool (* as above *)
-  | AES256bitISO of bool (* as above *)
-  | AlreadyEncrypted (* Used as a flag to prevent garbage collection *)
+  | AES128bit of bool
+  | AES256bit of bool
+  | AES256bitISO of bool
+  | AlreadyEncrypted
 
 type encryption = 
   {encryption_method : encryption_method;
@@ -1043,11 +750,6 @@ let last_startxref f =
     with
       e -> close_in_noerr ch; raise e
 
-(* Given a filename and the byte offset of a cross-reference section, return the
-/Size of its trailer dictionary (or cross-reference stream dictionary). Set by
-Pdfread, which has the parser for this. *)
-let trailer_size_at : (string -> int -> int option) ref = ref (fun _ _ -> None)
-
 let pdf_to_file_options
   ?(update = false)
   ?(preserve_objstm = false) ?(generate_objstm = false)
@@ -1063,7 +765,7 @@ let pdf_to_file_options
   which may count free entries above any object now in memory. The updating
   writer takes maxobjnum as a lower bound. *)
   if update && pdf.Pdf.first_xref <> 0 then
-    begin match !trailer_size_at f pdf.Pdf.first_xref with
+    begin match Pdfread.trailer_size_at f pdf.Pdf.first_xref with
     | Some s ->
         pdf.Pdf.objects.Pdf.maxobjnum <- max pdf.Pdf.objects.Pdf.maxobjnum (s - 1)
     | None -> ()

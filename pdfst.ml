@@ -17,9 +17,6 @@ open Pdfutil
    referenced from the parent tree? This is not a correctness issue, but a
    space one. *)
 
-(* Recursion between modules *)
-let endpage = ref (fun _ -> 0)
-
 (* What trim_structure_tree needs to know about a PDF which does not depend upon
    the range. It may be calculated once, from a PDF which is then copied many
    times, the trimming being done on each copy (as when splitting).
@@ -100,7 +97,7 @@ let trim_structure_tree_prepare pdf =
 let trim_structure_tree ?info pdf range =
   let page_objnums_to_remove =
     (* Same result and order as
-       [map (fun x -> List.nth objnums (x - 1)) (setminus (ilist 1 (!endpage pdf)) range)]
+       [map (fun x -> List.nth objnums (x - 1)) (setminus (ilist 1 (Pdf.page_count pdf)) range)]
        but linear rather than quadratic. *)
     let objnums = Array.of_list (Pdf.page_reference_numbers pdf)
     and in_range = hashset_of_list range
@@ -111,7 +108,7 @@ let trim_structure_tree ?info pdf range =
              if x - 1 >= Array.length objnums
                then raise (Failure "nth")
                else r := objnums.(x - 1)::!r)
-        (ilist 1 (!endpage pdf));
+        (ilist 1 (Pdf.page_count pdf));
       !r
   in
     if page_objnums_to_remove = [] then () else

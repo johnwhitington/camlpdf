@@ -10,7 +10,7 @@ val write_debug : bool ref
 [AES256BitISO] indicates encryption of metadata or lack thereof.
 AlreadyEncrypted is used as a flag to prevent garbage collection internally by
 [pdf_to_file_recrypting]. *)
-type encryption_method =
+type encryption_method = Pdfcrypt.encryption_method =
   | PDF40bit
   | PDF128bit
   | AES128bit of bool
@@ -50,10 +50,6 @@ val pdf_to_channel :
   ?compress_objstm:bool ->
   ?recrypt:string option -> 
   encryption option -> bool -> Pdf.t -> out_channel -> unit
-
-(** Used internally: set by [Pdfread]. Given a filename and the byte offset of a
-cross-reference section, returns the /Size of its trailer. *)
-val trailer_size_at : (string -> int -> int option) ref
 
 (** As [pdf_to_channel] but to a named file. *)
 val pdf_to_file_options :
