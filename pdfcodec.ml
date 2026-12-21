@@ -903,140 +903,336 @@ let encode_ccittg4 columns rows stream =
 
 (* PNG and TIFF Predictors *)
 
-(* TIFF prediction. 8bpp only for now. *)
+(* TIFF Predictor 2 (horizontal differencing). Each sample but those of the
+first pixel of a row is stored as its difference, modulo 2^bpc, from the same
+component of the pixel to its left. Rows are padded to a whole byte, and
+16-bit samples are big-endian. We allow an unfinished final row, decoding as
+many whole samples as it has. Decodes in place. *)
 let decode_tiff_predictor colors bpc columns stream =
+  if colors < 1 || columns < 1 then
+    raise (DecodeNotSupported "TIFF Predictor: bad /Colors or /Columns");
+  let sw = (colors * bpc * columns + 7) / 8 in
+  let len = bytes_size stream in
+  let nrows = (len + sw - 1) / sw in
   match bpc with
-  | 1 -> raise (DecodeNotSupported "TIFF Predictor for 1bpc not supported")
-  | 2 -> raise (DecodeNotSupported "TIFF Predictor for 2bpc not supported")
-  | 4 -> raise (DecodeNotSupported "TIFF Predictor for 4bpc not supported")
   | 8 ->
-      let scanline_width = (colors * bpc * columns + 7) / 8 in
-        for line = 0 to bytes_size stream / scanline_width - 1 do
-          let linestart = line * scanline_width in
-            let p = ref colors in
-              while !p < scanline_width do
-                bset stream (linestart + !p)
-                  ((bget stream (linestart + !p - colors) +
-                    bget stream (linestart + !p)) mod 256);
-                p := !p + 1 
-              done
-        done;
-        stream
-  | 16 -> raise (DecodeNotSupported "TIFF Predictor for 16bpc not supported")
-  | _ -> raise (DecodeNotSupported "Tiff predictor for unknown color depth")
+      for row = 0 to nrows - 1 do
+        let s = row * sw in
+          for p = s + colors to min (s + sw) len - 1 do
+            bset stream p ((bget stream (p - colors) + bget stream p) land 255)
+          done
+      done;
+      stream
+  | 16 ->
+      let get16 p = (bget stream p lsl 8) lor bget stream (p + 1) in
+      for row = 0 to nrows - 1 do
+        let s = row * sw in
+          for i = colors to min (colors * columns) ((len - s) / 2) - 1 do
+            let p = s + i * 2 in
+            let v = (get16 p + get16 (p - colors * 2)) land 0xFFFF in
+              bset stream p (v lsr 8);
+              bset stream (p + 1) (v land 255)
+          done;
+          (* A final row ending in half a sample: decode its high byte alone,
+             without the carry from the missing low byte. *)
+          let i = (len - s) / 2 in
+            if (len - s) land 1 = 1 && i >= colors && i < colors * columns then
+              let p = s + i * 2 in
+                bset stream p ((bget stream p + bget stream (p - colors * 2)) land 255)
+      done;
+      stream
+  | 1 | 2 | 4 ->
+      let mask = (1 lsl bpc) - 1 in
+      let shift i = 8 - bpc - (i * bpc) land 7 in
+      for row = 0 to nrows - 1 do
+        let s = row * sw in
+        let get i = (bget stream (s + i * bpc / 8) lsr shift i) land mask in
+          for i = colors to min (colors * columns) ((len - s) * 8 / bpc) - 1 do
+            let v = (get (i - colors) + get i) land mask in
+            let p = s + i * bpc / 8 in
+              bset stream p
+                (bget stream p land lnot (mask lsl shift i) lor (v lsl shift i))
+          done
+      done;
+      stream
+  | _ -> raise (DecodeNotSupported "TIFF Predictor: bad /BitsPerComponent")
 
-let paeth a b c =
-  let p = a + b - c in
-  let pa = abs (p - a) in
-  let pb = abs (p - b) in
-  let pc = abs (p - c) in
-    if pa <= pb && pa <= pc then a
-    else if pb <= pc then b
-    else c
+(* PNG predictors.
+
+Rows are filtered and unfiltered between OCaml bytes buffers, so that the inner
+loops can use unsafe access. Each function which does so first checks that its
+buffers are all of the same length, sw, and that bpp >= 0. Every index then used
+is x, with 0 <= x < sw, or x - bpp, with bpp <= x < sw, so all are in bounds.
+Data moves between the streams and the buffers only by bounds-checked blits.
+
+sw is the number of bytes to a row, and bpp the number of bytes to a whole
+pixel, at least 1: the distance back to the byte to the left. *)
+
+let[@inline] pget b i = Char.code (Bytes.unsafe_get b i)
+
+let[@inline] pset b i v = Bytes.unsafe_set b i (Char.unsafe_chr (v land 255))
+
+(* For a, left, b, up, and c, up-left, all bytes, the one of them nearest to
+a + b - c, preferring a, then b, on ties. Written without branches, which on
+noisy data are mispredicted. Every quantity is within +/-1020, so asr 30 gives
+-1 for a negative one and 0 otherwise, whatever the size of an int. *)
+let[@inline] paeth a b c =
+  let pa = b - c and pb = a - c in
+  let pc = pa + pb in
+  let ma = pa asr 30 and mb = pb asr 30 and mc = pc asr 30 in
+  let pa = (pa lxor ma) - ma and pb = (pb lxor mb) - mb and pc = (pc lxor mc) - mc in
+  let not_a = ((pb - pa) lor (pc - pa)) asr 30 in
+  let not_b = (pc - pb) asr 30 in
+  let bc = (b land lnot not_b) lor (c land not_b) in
+    (a land lnot not_a) lor (bc land not_a)
+
+let png_row_params colors bpc columns =
+  if colors < 1 || bpc < 1 || columns < 1 then
+    raise (Pdf.PDFError "PNG predictor: bad /Colors, /BitsPerComponent or /Columns");
+  let sw = (colors * bpc * columns + 7) / 8 in
+  let bpp = (colors * bpc + 7) / 8 in
+    if sw < 1 || bpp < 1 then
+      raise (Pdf.PDFError "PNG predictor: bad /Colors, /BitsPerComponent or /Columns");
+    (sw, bpp)
+
+let check_png_buffers name bpp a b c =
+  let sw = Bytes.length a in
+    if bpp < 0 || Bytes.length b <> sw || Bytes.length c <> sw then
+      raise (Invalid_argument name);
+    sw
+
+(* Unfilter one row. enc is the encoded row, up the previous decoded row (zeros
+for the first), and the result goes in cur. *)
+let png_unfilter tag bpp enc up cur =
+  let sw = check_png_buffers "png_unfilter" bpp enc up cur in
+  let left = min bpp sw in
+    match tag with
+    | 0 -> (* None *)
+        Bytes.blit enc 0 cur 0 sw
+    | 1 -> (* Sub *)
+        Bytes.blit enc 0 cur 0 left;
+        if bpp = 1 then
+          (* Keep the byte to the left in a register, not reloading it. *)
+          let a = ref (pget cur 0) in
+            for x = 1 to sw - 1 do
+              a := (pget enc x + !a) land 255;
+              pset cur x !a
+            done
+        else
+          for x = left to sw - 1 do
+            pset cur x (pget enc x + pget cur (x - bpp))
+          done
+    | 2 -> (* Up *)
+        for x = 0 to sw - 1 do
+          pset cur x (pget enc x + pget up x)
+        done
+    | 3 -> (* Average *)
+        for x = 0 to left - 1 do
+          pset cur x (pget enc x + pget up x / 2)
+        done;
+        if bpp = 1 then
+          let a = ref (pget cur 0) in
+            for x = 1 to sw - 1 do
+              a := (pget enc x + (!a + pget up x) / 2) land 255;
+              pset cur x !a
+            done
+        else
+          for x = left to sw - 1 do
+            pset cur x (pget enc x + (pget cur (x - bpp) + pget up x) / 2)
+          done
+    | 4 -> (* Paeth. With nothing to the left, it predicts up. *)
+        for x = 0 to left - 1 do
+          pset cur x (pget enc x + pget up x)
+        done;
+        if bpp = 1 then
+          let a = ref (pget cur 0) in
+            for x = 1 to sw - 1 do
+              a := (pget enc x + paeth !a (pget up x) (pget up (x - 1))) land 255;
+              pset cur x !a
+            done
+        else
+          for x = left to sw - 1 do
+            pset cur x
+              (pget enc x + paeth (pget cur (x - bpp)) (pget up x) (pget up (x - bpp)))
+          done
+    | _ -> raise (DecodeNotSupported "unknown PNG predictor")
+
+(* Filter one row with method m (0 to 4). raw is the row, up the previous row
+(zeros for the first), and the result goes in out. *)
+let png_filter m bpp raw up out =
+  let sw = check_png_buffers "png_filter" bpp raw up out in
+  let left = min bpp sw in
+    match m with
+    | 0 -> (* None *)
+        Bytes.blit raw 0 out 0 sw
+    | 1 -> (* Sub *)
+        Bytes.blit raw 0 out 0 left;
+        for x = left to sw - 1 do
+          pset out x (pget raw x - pget raw (x - bpp))
+        done
+    | 2 -> (* Up *)
+        for x = 0 to sw - 1 do
+          pset out x (pget raw x - pget up x)
+        done
+    | 3 -> (* Average *)
+        for x = 0 to left - 1 do
+          pset out x (pget raw x - pget up x / 2)
+        done;
+        for x = left to sw - 1 do
+          pset out x (pget raw x - (pget raw (x - bpp) + pget up x) / 2)
+        done
+    | 4 -> (* Paeth *)
+        for x = 0 to left - 1 do
+          pset out x (pget raw x - pget up x)
+        done;
+        for x = left to sw - 1 do
+          pset out x
+            (pget raw x - paeth (pget raw (x - bpp)) (pget up x) (pget up (x - bpp)))
+        done
+    | _ -> raise (Invalid_argument "png_filter")
+
+(* The usual heuristic for choosing a method row by row: the sum of the
+filtered bytes, each taken as signed, ignoring the sign. Smaller is better. *)
+let png_cost out =
+  let c = ref 0 in
+    for x = 0 to Bytes.length out - 1 do
+      let v = pget out x in
+        c := !c + (if v < 128 then v else 256 - v)
+    done;
+    !c
+
+(* Each encoded line is a predictor byte followed by a scanline. We allow an
+unfinished final line, so long as it has its predictor byte. Its missing bytes
+are taken from the previous encoded line (or are zero, if there is none). *)
+let decode_png_predictor colors bpc columns stream =
+  let sw, bpp = png_row_params colors bpc columns in
+  let len = bytes_size stream in
+  let nlines = if len = 0 then 0 else (len + sw) / (sw + 1) in
+  let output = mkbytes (nlines * sw) in
+  let enc = Bytes.make sw '\000' in
+  let up = ref (Bytes.make sw '\000') in
+  let cur = ref (Bytes.make sw '\000') in
+    for line = 0 to nlines - 1 do
+      let p = line * (sw + 1) in
+      let c = !cur in
+        blit_bytes_to_caml_bytes stream (p + 1) enc 0 (min sw (len - p - 1));
+        png_unfilter (bget stream p) bpp enc !up c;
+        blit_caml_bytes_to_bytes c 0 output (line * sw) sw;
+        cur := !up;
+        up := c
+    done;
+    output
+
+(* Encode with PNG predictor 10 to 14 (one method for every row) or 15 (each
+row's method chosen by png_cost). An unfinished final row is padded with zeros,
+since a decoder would make a whole row of it anyway. *)
+let encode_png_predictor pred colors bpc columns stream =
+  let sw, bpp = png_row_params colors bpc columns in
+  let len = bytes_size stream in
+  let rows = (len + sw - 1) / sw in
+  let output = mkbytes (rows * (sw + 1)) in
+  let raw = ref (Bytes.make sw '\000') in
+  let up = ref (Bytes.make sw '\000') in
+  let best = ref (Bytes.make sw '\000') in
+  let trial = ref (Bytes.make sw '\000') in
+    for row = 0 to rows - 1 do
+      let s = row * sw in
+      let n = min sw (len - s) in
+      let r = !raw in
+        if n < sw then Bytes.fill r n (sw - n) '\000';
+        blit_bytes_to_caml_bytes stream s r 0 n;
+        let m =
+          if pred = 15 then
+            begin
+              let bestcost = ref max_int in
+              let bestm = ref 0 in
+                for m = 0 to 4 do
+                  png_filter m bpp r !up !trial;
+                  let c = png_cost !trial in
+                    if c < !bestcost then
+                      begin
+                        bestcost := c;
+                        bestm := m;
+                        let t = !best in best := !trial; trial := t
+                      end
+                done;
+                !bestm
+            end
+          else
+            begin
+              png_filter (pred - 10) bpp r !up !best;
+              pred - 10
+            end
+        in
+          bset output (row * (sw + 1)) m;
+          blit_caml_bytes_to_bytes !best 0 output (row * (sw + 1) + 1) sw;
+          raw := !up;
+          up := r
+    done;
+    output
 
 (* Main function. Given predictor, number of channels, bits-per-channel,
-columns and the stream data, perform the decoding. Each encoded line is a
-predictor byte followed by a scanline. We allow an unfinished final line, so
-long as it has its predictor byte. Its missing bytes are taken from the
-previous encoded line (or are zero, if there is none). Each decoded line is
-written straight to the output, and the previous one is read back from there. *)
+columns and the stream data, perform the decoding. *)
 let decode_predictor pred colors bpc columns stream =
-  if pred = 2 then decode_tiff_predictor colors bpc columns stream else
-    let sw = (colors * bpc * columns + 7) / 8 in
-    let bpp = (bpc * colors + 7) / 8 in
-    let len = bytes_size stream in
-    let cur = Bytes.make sw '\000' in
-    let nlines = if len = 0 then 0 else (len + sw) / (sw + 1) in
-    let output = mkbytes (nlines * sw) in
-      for line = 0 to nlines - 1 do
-        let p = line * (sw + 1) in
-        let o = line * sw in
-        let po = o - sw in
-          for x = 0 to min sw (len - p - 1) - 1 do
-            Bytes.unsafe_set cur x (Char.unsafe_chr (bget_unsafe stream (p + 1 + x)))
-          done;
-          (* The loops are written out in full, since there is no flambda to
-             inline helpers. Pixels left of the line, and the line above the
-             first, are zero. *)
-          match bget stream p with
-          | 0 -> (* None *)
-              for x = 0 to sw - 1 do
-                bset_unsafe output (o + x) (Char.code (Bytes.unsafe_get cur x))
-              done
-          | 1 -> (* Sub *)
-              for x = 0 to sw - 1 do
-                let a = if x < bpp then 0 else bget_unsafe output (o + x - bpp) in
-                  bset_unsafe output (o + x) ((Char.code (Bytes.unsafe_get cur x) + a) land 255)
-              done
-          | 2 -> (* Up *)
-              if line = 0 then
-                for x = 0 to sw - 1 do
-                  bset_unsafe output (o + x) (Char.code (Bytes.unsafe_get cur x))
-                done
-              else
-                for x = 0 to sw - 1 do
-                  bset_unsafe output (o + x)
-                    ((Char.code (Bytes.unsafe_get cur x) + bget_unsafe output (po + x)) land 255)
-                done
-          | 3 -> (* Average *)
-              for x = 0 to sw - 1 do
-                let a = if x < bpp then 0 else bget_unsafe output (o + x - bpp) in
-                let b = if line = 0 then 0 else bget_unsafe output (po + x) in
-                  bset_unsafe output (o + x) ((Char.code (Bytes.unsafe_get cur x) + (a + b) / 2) land 255)
-              done
-          | 4 -> (* Paeth *)
-              for x = 0 to sw - 1 do
-                let a = if x < bpp then 0 else bget_unsafe output (o + x - bpp) in
-                let b = if line = 0 then 0 else bget_unsafe output (po + x) in
-                let c = if x < bpp || line = 0 then 0 else bget_unsafe output (po + x - bpp) in
-                  bset_unsafe output (o + x) ((Char.code (Bytes.unsafe_get cur x) + paeth a b c) land 255)
-              done
-          | _ -> raise (DecodeNotSupported "unknown PNG predictor")
-      done;
-      output
+  if pred = 2
+    then decode_tiff_predictor colors bpc columns stream
+    else decode_png_predictor colors bpc columns stream
 
-(* A couple of special-purpose encoders for prediction. *)
+(* TIFF Predictor 2, any colors / bpc: the inverse of decode_tiff_predictor,
+including for an unfinished final row. *)
+let encode_tiff_predictor colors bpc columns stream =
+  if colors < 1 || columns < 1 then
+    raise (Pdf.PDFError "encode_predictor: bad parameters");
+  let sw = (colors * bpc * columns + 7) / 8 in
+  let len = bytes_size stream in
+  let nrows = (len + sw - 1) / sw in
+  let out = copybytes stream in
+    begin match bpc with
+    | 8 ->
+        for row = 0 to nrows - 1 do
+          let s = row * sw in
+            for p = s + colors to min (s + sw) len - 1 do
+              bset out p ((bget stream p - bget stream (p - colors)) land 255)
+            done
+        done
+    | 16 ->
+        let get16 p = (bget stream p lsl 8) lor bget stream (p + 1) in
+        for row = 0 to nrows - 1 do
+          let s = row * sw in
+            for i = colors to min (colors * columns) ((len - s) / 2) - 1 do
+              let p = s + i * 2 in
+              let v = (get16 p - get16 (p - colors * 2)) land 0xFFFF in
+                bset out p (v lsr 8);
+                bset out (p + 1) (v land 255)
+            done;
+            let i = (len - s) / 2 in
+              if (len - s) land 1 = 1 && i >= colors && i < colors * columns then
+                let p = s + i * 2 in
+                  bset out p ((bget stream p - bget stream (p - colors * 2)) land 255)
+        done
+    | 1 | 2 | 4 ->
+        let mask = (1 lsl bpc) - 1 in
+        let shift i = 8 - bpc - (i * bpc) land 7 in
+        for row = 0 to nrows - 1 do
+          let s = row * sw in
+          let get i = (bget stream (s + i * bpc / 8) lsr shift i) land mask in
+            for i = colors to min (colors * columns) ((len - s) * 8 / bpc) - 1 do
+              let v = (get i - get (i - colors)) land mask in
+              let p = s + i * bpc / 8 in
+                bset out p
+                  (bget out p land lnot (mask lsl shift i) lor (v lsl shift i))
+            done
+        done
+    | _ -> raise (Pdf.PDFError "encode_predictor: bad bits per component")
+    end;
+    out
+
+(* Encode with TIFF predictor 2 or PNG predictor 10 to 15. *)
 let encode_predictor pred colors bpc columns stream =
-  let get0 a i =
-    if i < 0 then 0 else bget a i
-  in
-    match pred with
-    | 11 ->
-        (* PNG Sub, e.g for recompressing inline images. Any colors / bpc. Each
-           byte is predicted from the byte one whole pixel to its left (or one
-           byte to the left, if pixels are smaller than a byte), as the decoder
-           expects. *)
-        let rowbytes = (colors * bpc * columns + 7) / 8 in
-        let bpp = max 1 ((colors * bpc + 7) / 8) in
-        if rowbytes <= 0 then raise (Pdf.PDFError "encode_predictor: bad parameters") else
-        let rows = bytes_size stream / rowbytes in
-        let o, bytes = input_output_of_bytes (rows * (rowbytes + 1)) in
-          for scanline = 0 to rows - 1 do
-            let start = scanline * rowbytes in
-            o.output_byte 1; (* tag for Sub *)
-            for byte = 0 to rowbytes - 1 do
-              o.output_byte
-                ((bget stream (start + byte) -
-                  (if byte < bpp then 0 else bget stream (start + byte - bpp)))
-                 land 255)
-            done
-          done;
-          extract_bytes_from_input_output o bytes
-    | 12 ->
-        (* Just for XRef streams. *)
-        let o, bytes = input_output_of_bytes 4096 in
-          for scanline = 0 to bytes_size stream / columns - 1 do
-            o.output_byte 2; (* tag for Up *)
-            for byte = 0 to columns - 1 do
-              o.output_byte
-                ((get0 stream (scanline * columns + byte) -
-                 get0 stream ((scanline - 1) * columns + byte))
-                 land 255)
-            done
-          done;
-        extract_bytes_from_input_output o bytes
-    | n ->
-        raise (Pdf.PDFError ("encode_predictor: not supported - " ^ string_of_int n))
+  match pred with
+  | 2 -> encode_tiff_predictor colors bpc columns stream
+  | 10 | 11 | 12 | 13 | 14 | 15 -> encode_png_predictor pred colors bpc columns stream
+  | n -> raise (Pdf.PDFError ("encode_predictor: not supported - " ^ string_of_int n))
 
 (* Run Length Encoding *)
 let encode_runlength stream =
@@ -1529,25 +1725,27 @@ let encoder_of_encoding = function
   | CCITT (cols, rows) -> encode_ccitt cols rows
   | CCITTG4 (cols, rows) -> encode_ccittg4 cols rows
 
-(* For now, just for xref streams *)
-let process_prediction_data predictor predictor_columns d =
-  match predictor with
-    PNGUp -> encode_predictor 12 1 8 predictor_columns d
-  | _ -> raise (Pdf.PDFError "process_prediction_data")
-
-(* Apply a predictor to stream data. Returns the decode parameters for the
-filter which will be added on top of it, and the new data. *)
+(* Apply a predictor to stream data, treating it as rows of predictor_columns
+one-byte samples. Returns the decode parameters for the filter which will be
+added on top of it, and the new data. *)
 let process_prediction predictor predictor_columns s =
-  match predictor with
-  | PNGUp ->
-      let data = process_prediction_data PNGUp predictor_columns s
-      and decodeparms =
-        Pdf.Dictionary
-          [("/Columns", Pdf.Integer predictor_columns);
-           ("/Predictor", Pdf.Integer 12)]
-      in
-        (decodeparms, data)
-  | _ -> raise (Pdf.PDFError "Encode predictor not supported")
+  let pred =
+    match predictor with
+    | TIFF2 -> 2
+    | PNGNone -> 10
+    | PNGSub -> 11
+    | PNGUp -> 12
+    | PNGAverage -> 13
+    | PNGPaeth -> 14
+    | PNGOptimum -> 15
+  in
+    let data = encode_predictor pred 1 8 predictor_columns s
+    and decodeparms =
+      Pdf.Dictionary
+        [("/Columns", Pdf.Integer predictor_columns);
+         ("/Predictor", Pdf.Integer pred)]
+    in
+      (decodeparms, data)
 
 (* Encode a PDF stream with an encoding. *)
 let encode_pdfstream pdf encoding ?(only_if_smaller=false) ?predictor ?(predictor_columns = 1) stream =

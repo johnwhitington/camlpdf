@@ -4,7 +4,8 @@
 {b Currently supported:}
 - Decoders: ASCIIHexDecode, ASCII85Decode, FlateDecode, RunLengthDecode, CCITTFaxDecode, LZWDecode, JBIG2 (via jbig2dec)
 - Encoders: ASCIIHexDecode, ASCII85Decode, FlateDecode, RunLengthDecode, CCITTFaxDecode G3, CCITTFaxDecode G4
-- Decode predictors: PNG (all), TIFF (8-bit only).
+- Decode predictors: PNG (all), TIFF (1, 2, 4, 8 and 16-bit).
+- Encode predictors: PNG (all), TIFF. Through [encode_pdfstream], data is treated as one-byte samples, [predictor_columns] to a row.
 *)
 
 (** {2 Types} *)
@@ -38,7 +39,9 @@ exception DecodeNotSupported of string
 
 (** Encode a PDF stream with an encoding. If [only_if_smaller] is true, the
     stream remains uncompressed if compression would make it bigger.
-    [predictor] and [predictor_columns] describe any predictor to be used. *)
+    [predictor] and [predictor_columns] describe any predictor to be used, on
+    rows of [predictor_columns] bytes. A PNG predictor pads an unfinished final
+    row with zeros. *)
 val encode_pdfstream : Pdf.t -> encoding -> ?only_if_smaller:bool -> ?predictor:predictor -> ?predictor_columns:int -> Pdf.pdfobject -> unit
 
 (** Encode many PDF streams, as [encode_pdfstream] does each one. A stream which

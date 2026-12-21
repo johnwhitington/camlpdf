@@ -227,6 +227,11 @@ from [src] starting at [srcoff] to OCaml bytes [dst] starting at [dstoff].
 Raises [Invalid_argument] if out of bounds. *)
 val blit_bytes_to_caml_bytes : bytes -> int -> caml_bytes -> int -> int -> unit
 
+(** [blit_caml_bytes_to_bytes src srcoff dst dstoff len] copies [len] bytes
+from OCaml bytes [src] starting at [srcoff] to [dst] starting at [dstoff].
+Raises [Invalid_argument] if out of bounds. *)
+val blit_caml_bytes_to_bytes : caml_bytes -> int -> bytes -> int -> int -> unit
+
 (** Concatenate a list of bytes. If [sep] is given, that byte is written after
 each one. *)
 val concat_bytes : ?sep:int -> bytes list -> bytes

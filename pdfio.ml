@@ -105,6 +105,19 @@ let blit_string_to_bytes src srcoff dst dstoff len =
           bigarray_unsafe_set d (dstoff + x) (int_of_char (String.unsafe_get src (srcoff + x)))
         done
 
+(* Copy len bytes from caml bytes src at srcoff to dst at dstoff. Bounds are checked. *)
+let blit_caml_bytes_to_bytes src srcoff dst dstoff len =
+  if len < 0 || srcoff < 0 || dstoff < 0
+  || srcoff > Bytes.length src - len || dstoff > bytes_size dst - len
+    then raise (Invalid_argument "Pdfio.blit_caml_bytes_to_bytes")
+  else
+    match dst with
+    | Short d -> Bytes.blit src srcoff d dstoff len
+    | Long d ->
+        for x = 0 to len - 1 do
+          bigarray_unsafe_set d (dstoff + x) (int_of_char (Bytes.unsafe_get src (srcoff + x)))
+        done
+
 (* Copy len bytes from src at srcoff to caml bytes dst at dstoff. Bounds are checked. *)
 let blit_bytes_to_caml_bytes src srcoff dst dstoff len =
   if len < 0 || srcoff < 0 || dstoff < 0
