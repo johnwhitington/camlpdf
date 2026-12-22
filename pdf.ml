@@ -137,8 +137,11 @@ let pdfobjmap_empty () =
 let pdfobjmap_length map = map.size
 
 (* How far [dense] may grow: well beyond the number of objects, but not without
-limit. *)
-let dense_limit map = 65536 + 8 * map.size
+limit. The limit follows the number of objects, so that a small document with
+high object numbers (such as one page split from a large file, whose new
+objects are numbered above all of the original's) keeps them in [far] rather
+than in a mostly empty array. *)
+let dense_limit map = 1024 + 8 * map.size
 
 let in_dense map n = n >= 0 && n < Array.length map.dense
 

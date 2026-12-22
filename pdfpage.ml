@@ -1209,6 +1209,8 @@ let pdf_of_pages_prepare ?(retain_numbering = false) ?(process_struct_tree = fal
   let has_page_labels = length (Pdfpagelabels.read basepdf) > 0 in
   let refnums = Pdf.page_reference_numbers basepdf in
   let fastrefnums = hashtable_of_dictionary (combine refnums (indx refnums)) in
+  (* Made once here, rather than by [select_many] on every call. *)
+  let refnums_array = Array.of_list refnums in
   let all_marks = Pdfmarks.read_bookmarks ~preserve_actions:true basepdf in
   let all_marks_pagenums =
     map (fun m -> pagenumber_of_target ~fastrefnums basepdf m.Pdfmarks.target) all_marks
@@ -1284,7 +1286,7 @@ let pdf_of_pages_prepare ?(retain_numbering = false) ?(process_struct_tree = fal
     finds everything else in basepdf. It is detached at the end, keeping only
     the objects reachable from the new document. *)
     let pdf = Pdf.read_through_copy basepdf in
-      let page_numbers = refnums in
+      let page_numbers = refnums_array in
         let pdf =
           {pdf with
              Pdf.major = basepdf.Pdf.major;
@@ -1306,7 +1308,14 @@ let pdf_of_pages_prepare ?(retain_numbering = false) ?(process_struct_tree = fal
             with
               _ -> []
           in
-            let objnumbers = select_many range page_numbers in
+            let objnumbers =
+              map
+                (fun n ->
+                   if n < 1 || n > Array.length page_numbers
+                     then raise (Invalid_argument "Pdfutil.select")
+                     else page_numbers.(n - 1))
+                range
+            in
             let old_pagetree_root_num =
               match Pdf.lookup_direct basepdf "/Root" pdf.Pdf.trailerdict with
               | Some (Pdf.Dictionary d) ->
