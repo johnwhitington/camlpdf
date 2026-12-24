@@ -1098,18 +1098,17 @@ let charcode_extractor_of_font ?(debug=false) pdf fontdict =
 let is_unicode s =
   (String.length s >= 2) && s.[0] = '\254' && s.[1] = '\255'
 
-(* Unicode codepoint from pdfdocencoding character number *)
+(* Unicode codepoint from pdfdocencoding character number. Bytes which are
+undefined in PDFDocEncoding (most control characters, 0x7F, 0x9F and 0xAD) do
+turn up in real files, so we return the codepoint of the same number. *)
 let codepoint_of_pdfdocencoding_character i =
   if i < 0 || i > 255 then failwith "codepoint_of_pdfdocencoding_character out of range" else
-    try
-      match
-        Hashtbl.find (Pdfglyphlist.glyph_hashes ())
-          (Hashtbl.find Pdfglyphlist.reverse_name_to_pdf_hashes i)
-      with
-      | [codepoint] -> codepoint
-      | _ -> raise (Pdf.PDFError (Printf.sprintf "codepoint_of_pdfdocencoding: bad text string (char %i)\n" i))
+    match
+      Hashtbl.find (Pdfglyphlist.glyph_hashes ())
+        (Hashtbl.find Pdfglyphlist.reverse_name_to_pdf_hashes i)
     with
-      _ -> raise (Pdf.PDFError (Printf.sprintf "codepoint_of_pdfdocencoding: bad text string 2 (char %i)\n" i))
+    | [codepoint] -> codepoint
+    | _ | exception Not_found -> i
 
 (* Build a UTF-8 string from a list of unicode codepoints. A surrogate, which
 UTF-8 cannot represent, becomes U+FFFD. *)

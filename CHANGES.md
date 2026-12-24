@@ -8,6 +8,8 @@
   were written as garbage (e.g 1e20 as -1).
 - Encryption keys, salts and initialisation vectors now come from
   the operating system's cryptographically secure random number generator
+- Bytes undefined in PDFDocEncoding are read as the codepoint of the same
+  number, rather than raising an exception
 - Pdfdate.date_of_string lost a time zone offset given as hours only
 - Update miniz to 3.1.2 (fixes a possible infinite loop on malformed flate data)
 - Fix memory leak when a flate-compressed inline image was truncated or malformed
