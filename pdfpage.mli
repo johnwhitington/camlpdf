@@ -135,6 +135,10 @@ val target_of_pagenumber : Pdf.t -> int -> Pdfdest.t
     valid PDF. *)
 val minimum_valid_pdf : unit -> Pdf.t
 
+(** Where an annotation is shared between pages (for example, when a page has
+been duplicated), give each page its own copy. *)
+val fixup_duplicate_annots : Pdf.t -> unit
+
 (**/**)
 
 val process_xobjects : Pdf.t ->

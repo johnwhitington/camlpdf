@@ -142,8 +142,9 @@ let first_match_table pairs =
     t
 
 (* Merge the bookmarks in the pdfs and ranges, adding to the new pdf. changes
-is oldpageobjnum, newpageobjnum pairs. *)
-let merge_bookmarks changes pdfs ranges pdf =
+is oldpageobjnum, newpageobjnum pairs. read_marks returns the bookmarks of the
+PDF for each range. *)
+let merge_bookmarks changes read_marks ranges pdf =
   (*Printf.printf "changes:\n";
   iter (fun (a, b) -> Printf.printf "%i -> %i\n" a b) changes;*)
   try
@@ -267,7 +268,7 @@ let merge_bookmarks changes pdfs ranges pdf =
                 changes := drop !changes (length range);
                 r
             in
-              let markss = map (Pdfmarks.read_bookmarks ~preserve_actions:true) pdfs in
+              let markss = read_marks () in
                 (*iter
                   (fun l -> Printf.printf "\n%i marks\n:" (length l); iter (fun m -> Printf.printf "%s\n" (Pdfmarks.string_of_bookmark m)) l)
                   markss;*) 
@@ -553,28 +554,53 @@ let max_version_number pdfs =
 let merge_pdfs retain_numbering do_remove_duplicate_fonts ?(process_struct_trees=true) ?(add_toplevel_document=false) names pdfs ranges =
   if process_struct_trees && length (setify names) < length names then
     Pdfe.log "Warning: multiply-included files will not merge structure trees properly.\n";
-  if process_struct_trees then iter2 Pdfst.trim_structure_tree pdfs ranges;
-  if process_struct_trees then Pdfst.renumber_parent_trees pdfs;
-  let pdfs = merge_pdfs_renumber names pdfs in
-    merge_pdfs_rename_name_trees names pdfs;
-    let major', minor' = max_version_number pdfs in
-      let pagelists = map Pdfpage.pages_of_pagetree pdfs
+  (* A file may be included many times (with -collate, once for each page). So
+  anything concerning a whole file is done once for each distinct name, not once
+  for each range. If the PDFs for a name differ, the last is used. *)
+  let distinct_names = setify_preserving_order names in
+  let distinct_pdfs =
+    let h = Hashtbl.create 20 in
+      iter2 (Hashtbl.replace h) names pdfs;
+      map (Hashtbl.find h) distinct_names
+  in
+  if process_struct_trees then
+    begin
+      (* Trim just once, to all the pages used, or each range would remove what
+      the others need. *)
+      let h = Hashtbl.create 20 in
+        iter2 (Hashtbl.add h) names ranges;
+        iter2
+          (fun name pdf -> Pdfst.trim_structure_tree pdf (flatten (Hashtbl.find_all h name)))
+          distinct_names distinct_pdfs;
+        Pdfst.renumber_parent_trees distinct_pdfs
+    end;
+  let distinct_pdfs = merge_pdfs_renumber distinct_names distinct_pdfs in
+    merge_pdfs_rename_name_trees distinct_names distinct_pdfs;
+    (* Calculate f once for each distinct PDF, returning the results by range. *)
+    let for_each_range f =
+      let h = Hashtbl.create 20 in
+        iter2 (fun name pdf -> Hashtbl.add h name (f pdf)) distinct_names distinct_pdfs;
+        map (Hashtbl.find h) names
+    in
+    let select range items = map (fun n -> items.(n - 1)) range in
+    let pdfs = for_each_range Fun.id in
+    let major', minor' = max_version_number distinct_pdfs in
+      let pagelists = for_each_range (fun pdf -> Array.of_list (Pdfpage.pages_of_pagetree pdf))
       in let pdf = Pdf.empty () in
-        let select_pages range pagelist = select_many range pagelist in
-  let pages = flatten (map2 select_pages ranges pagelists) in
-    iter (Pdf.objiter (fun k v -> ignore (Pdf.addobj_given_num pdf (k, v)))) pdfs;
+  let pages = flatten (map2 select ranges pagelists) in
+    iter (Pdf.objiter (fun k v -> ignore (Pdf.addobj_given_num pdf (k, v)))) distinct_pdfs;
     let pdf, pagetree_num = Pdfpage.add_pagetree pages pdf in
       let page_labels =
         if retain_numbering
          then Pdfpagelabels.merge_pagelabels pdfs ranges
          else []
       in
-        let dests = new_dests pdf pdfs in
-          let namedict = merge_namedicts pdf pdfs in
+        let dests = new_dests pdf distinct_pdfs in
+          let namedict = merge_namedicts pdf distinct_pdfs in
             let extra_catalog_entries =
               let with_names =
                 (add  "/Names" (Pdf.Indirect namedict)
-                  (catalog_items_from_original_documents pdfs))
+                  (catalog_items_from_original_documents distinct_pdfs))
               in
                 match dests with
                   None -> with_names
@@ -583,7 +609,7 @@ let merge_pdfs retain_numbering do_remove_duplicate_fonts ?(process_struct_trees
             in
             (* Merge Optional content groups *)
             let extra_catalog_entries =
-              match merge_optional_content_groups pdf pdfs with
+              match merge_optional_content_groups pdf distinct_pdfs with
                 None -> extra_catalog_entries
               | Some ocgpropnum -> add "/OCProperties" (Pdf.Indirect ocgpropnum) extra_catalog_entries
               | exception e ->
@@ -591,7 +617,7 @@ let merge_pdfs retain_numbering do_remove_duplicate_fonts ?(process_struct_trees
                   extra_catalog_entries
             in
             let extra_catalog_entries =
-              match merge_acroforms pdf pdfs with
+              match merge_acroforms pdf distinct_pdfs with
               | None -> extra_catalog_entries
               | Some acroformnum -> add "/AcroForm" (Pdf.Indirect acroformnum) extra_catalog_entries
               | exception e ->
@@ -600,7 +626,7 @@ let merge_pdfs retain_numbering do_remove_duplicate_fonts ?(process_struct_trees
             in
             let extra_catalog_entries =
               if not process_struct_trees then extra_catalog_entries else
-                match Pdfst.merge_structure_trees ~add_toplevel_document pdf pdfs with
+                match Pdfst.merge_structure_trees ~add_toplevel_document pdf distinct_pdfs with
                 | None -> extra_catalog_entries
                 | exception e ->
                     Pdfe.log (Printf.sprintf "Warning: failed to merge structure tree roots (%s)\n" (Printexc.to_string e));
@@ -618,10 +644,7 @@ let merge_pdfs retain_numbering do_remove_duplicate_fonts ?(process_struct_trees
    let pdf = Pdfpage.add_root pagetree_num extra_catalog_entries pdf in
       (* To sort out annotations etc. *)
       let old_page_numbers =
-        let select_page_numbers range pageobjnums =
-          select_many range pageobjnums
-        in
-          flatten (map2 select_page_numbers ranges (map Pdf.page_reference_numbers pdfs))
+        flatten (map2 select ranges (for_each_range (fun pdf -> Array.of_list (Pdf.page_reference_numbers pdf))))
       in let new_page_numbers =
         Pdf.page_reference_numbers pdf
       in
@@ -629,8 +652,13 @@ let merge_pdfs retain_numbering do_remove_duplicate_fonts ?(process_struct_trees
           Pdf.objselfmap
           (Pdf.renumber_object_parsed ~preserve_order:false pdf (hashtable_of_dictionary changes))
           pdf;
+   (* If a page is included more than once, its copies must not share annotations. *)
+   if length (setify old_page_numbers) < length old_page_numbers then
+     begin try Pdfpage.fixup_duplicate_annots pdf with
+       e -> Pdfe.log (Printf.sprintf "Warning: failed to copy annotations (%s)\n" (Printexc.to_string e))
+     end;
    let pdf = {pdf with Pdf.major = major'; Pdf.minor = minor'} in
-     let pdf = merge_bookmarks changes pdfs ranges pdf in
+     let pdf = merge_bookmarks changes (fun () -> for_each_range (Pdfmarks.read_bookmarks ~preserve_actions:true)) ranges pdf in
        Pdfpagelabels.write pdf page_labels;
        if do_remove_duplicate_fonts then remove_duplicate_fonts pdf;
        Pdf.change_id pdf "";

@@ -16,6 +16,9 @@
 - TIFF predictor now decoded at 1, 2, 4 and 16 bits per component, not just 8
 - TIFF predictor encoding: Pdfcodec.TIFF2 now works in encode_pdfstream
 - All PNG predictors (None, Sub, Up, Average, Paeth, Optimum) can now be
+- Merging much when a file is included many times.
+- Annotations are no longer shared between copies of a page when merging
+- Pdfpage.fixup_duplicate_annots exposed, and now updates /P and /IRT
 
 ## 2.9.4 (December 2026)
 

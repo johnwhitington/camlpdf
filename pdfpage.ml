@@ -866,29 +866,6 @@ two reasons:
    confusing for most programs.  So, we duplicate the actual page objects, and
    do the minimal renumbering.  *)
 
-(* Given a number n, of a page node, copy it to a new object, and rewrite all
-but the first instance in the page tree to that new number. *)
-exception RewriteDone
-
-(* Rewrite first instance of an indirect in an array of such. *)
-let rec rewrite_first_kid m n = function
-    [] -> []
-  | Pdf.Indirect x::t when x = m -> Pdf.Indirect n :: t
-  | h::t -> h :: rewrite_first_kid m n t
-
-(* Rewrite first instance of m if any, in obj to n at objnum. Raise Rewrite if
-we did it. *)
-let rewrite_first_indirect pdf objnum obj m n =
-  match Pdf.lookup_direct pdf "/Kids" obj with
-    Some (Pdf.Array kids) ->
-      if mem (Pdf.Indirect m) kids then
-        let newobj =
-          Pdf.add_dict_entry obj "/Kids" (Pdf.Array (rewrite_first_kid m n kids))
-        in
-          Pdf.addobj_given_num pdf (objnum, newobj);
-          raise RewriteDone
-  | _ -> failwith "rewrite_first_indirect"
-
 (* Those page tree nodes which are not pages *)
 let rec page_tree_nodes_not_pages_inner pdf pages_node node_number =
   match Pdf.lookup_direct pdf "/Type" pages_node with
@@ -928,61 +905,29 @@ let page_tree_nodes_not_pages pdf =
     in
       page_tree_nodes_not_pages_inner pdf pages_node page_root_num
 
-let rewrite_page_tree_first nodes pdf m =
-  let n = Pdf.addobj pdf (Pdf.lookup_obj pdf m) in
-    try
-      iter
-        (fun objnum -> rewrite_first_indirect pdf objnum (Pdf.lookup_obj pdf objnum) m n)
-        nodes
-    with
-      RewriteDone -> () 
-    | _ -> raise (Pdf.PDFError "rewrite_page_tree_first: malformed page tree")
-
-(* Find the (unordered) page reference numbers, given the top level node of the page tree *)
-let prns = ref []
-
-let rec page_reference_numbers_inner_unordered pdf pages_node node_number =
-  match Pdf.lookup_direct pdf "/Type" pages_node with
-    Some (Pdf.Name "/Page") -> prns := node_number::!prns
-  | _ ->
-      match Pdf.lookup_direct pdf "/Kids" pages_node with
-        Some (Pdf.Array elts) ->
-          iter
-            (function
-             | Pdf.Indirect i -> page_reference_numbers_inner_unordered pdf (Pdf.direct pdf (Pdf.Indirect i)) i
-             | _ -> ())
-            elts
-      | _ ->
-          (* Missing /Type /Page in a malformed file would end up here *)
-          prns := node_number::!prns
-
-let page_reference_numbers_unordered pdf =
-  prns := [];
-  let root = Pdf.lookup_obj pdf pdf.root in
-    let pages_node =
-      match Pdf.lookup_direct pdf "/Pages" root with
-      | Some p -> p
-      | None -> raise (Pdf.PDFError "No /Pages found in /Root")
-    in
-      page_reference_numbers_inner_unordered pdf pages_node (-1);
-      !prns
-
-(* Run this strategy repeatedly, until there are no duplicate page objects *)
-let rec fixup_duplicate_pages nodes pdf =
-  let rec first_double_number = function
-  | a::b::t when a = b -> Some a
-  | a::b::t -> first_double_number (b::t)
-  | _ -> None
-  in
-    match first_double_number (sort compare (page_reference_numbers_unordered pdf)) with
-    | Some n ->
-        rewrite_page_tree_first nodes pdf n;
-        fixup_duplicate_pages nodes pdf
-    | None -> ()
-
+(* The first use of each page keeps its object number. Each later one is given a
+new copy of the page object. *)
 let fixup_duplicate_pages pdf =
   let nodes = page_tree_nodes_not_pages pdf in
-    fixup_duplicate_pages nodes pdf
+  let is_node = hashset_of_list nodes in
+  let seen = Hashtbl.create 1024 in
+  let fixup_kid = function
+    | Pdf.Indirect i when not (Hashtbl.mem is_node i) ->
+        if Hashtbl.mem seen i then Pdf.Indirect (Pdf.addobj pdf (Pdf.lookup_obj pdf i)) else
+          begin
+            Hashtbl.add seen i ();
+            Pdf.Indirect i
+          end
+    | kid -> kid
+  in
+    iter
+      (fun n ->
+         let node = Pdf.lookup_obj pdf n in
+           match Pdf.lookup_direct pdf "/Kids" node with
+           | Some (Pdf.Array kids) ->
+               Pdf.addobj_given_num pdf (n, Pdf.add_dict_entry node "/Kids" (Pdf.Array (map fixup_kid kids)))
+           | _ -> ())
+      nodes
 
 (* When there are duplicate pages, even once de-duplicated by
  * fixup_duplicate_pages, we can end up with incorrect /Parent links. This
@@ -1053,8 +998,9 @@ let fixup_duplicate_annots pdf =
   (* When copying, we must pay regard to
      popup annotations, which have a mutual /Popup & /Parent link pair. So
      if /Popup or /Parent in an annotation points to the anything in the
-     !to_copy from set the link should be rewritten to point to t Pdf.addobj_given_num pdf (t, obj)he
-     corresponding entry in the to set. *)
+     !to_copy from set the link should be rewritten to point to the
+     corresponding entry in the to set. Likewise /IRT, which links a reply to
+     the annotation it replies to. *)
   let fixup_link n obj assoc =
     match Pdf.lookup_immediate n obj with
     | Some (Pdf.Indirect i) ->
@@ -1075,22 +1021,33 @@ let fixup_duplicate_annots pdf =
            let obj = Pdf.lookup_obj pdf on in
            let obj = fixup_link "/Popup" obj assoc in
            let obj = fixup_link "/Parent" obj assoc in
+           let obj = fixup_link "/IRT" obj assoc in
              Pdf.addobj_given_num pdf (on, obj))
         n)
     existing_annots
     new_annots;
-  let pagerefnums = Pdf.page_reference_numbers pdf in
-    iter2
-      (fun na pagerefnum ->
-        (*flprint "to: "; iter (Printf.printf "%i ") na; flprint "\n";*)
-        begin match Pdf.lookup_obj pdf pagerefnum with
-        | Pdf.Dictionary _ as d ->
-            let nas = map (fun x -> Pdf.Indirect x) na in
-              if na <> [] then Pdf.addobj_given_num pdf (pagerefnum, Pdf.add_dict_entry d "/Annots" (Pdf.Array nas))
-        | _ -> ()
-        end)
-      new_annots
-      pagerefnums
+  (* Update each page which has new annotations. A shared annotation can have had
+  only one page in its /P, so set that too. *)
+  let shared = Hashtbl.create 1024 in
+  iter (fun (f, t) -> Hashtbl.replace shared f (); Hashtbl.replace shared t ()) !to_copy;
+  iter2
+    (fun (e, n) pagerefnum ->
+       if e <> n then
+         begin
+           let annots = Pdf.Array (map (fun i -> Pdf.Indirect i) n) in
+             Pdf.addobj_given_num pdf (pagerefnum, Pdf.add_dict_entry (Pdf.lookup_obj pdf pagerefnum) "/Annots" annots)
+         end;
+       iter
+         (fun i ->
+            if Hashtbl.mem shared i then
+              let annot = Pdf.lookup_obj pdf i in
+                match Pdf.lookup_immediate "/P" annot with
+                | Some (Pdf.Indirect _) ->
+                    Pdf.addobj_given_num pdf (i, Pdf.add_dict_entry annot "/P" (Pdf.Indirect pagerefnum))
+                | _ -> ())
+         n)
+    (combine existing_annots new_annots)
+    (Pdf.page_reference_numbers pdf)
 
 (* Page-nulling will have left us with a /Dests tree with some destinations
    pointing to null pages. This can be a problem when pulling apart and
