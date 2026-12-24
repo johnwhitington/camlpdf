@@ -1663,7 +1663,8 @@ let read_xref_stream i add =
                   let pos = (!entry + k) * w in
                   let live = not (check_deleted && objset_mem deleted_objects objnumber) in
                   let f2 = field (pos + w1) w2 and f3 = field (pos + w1 + w2) w3 in
-                    match field pos w1 with
+                    (* If the type field is absent, the type is 1. *)
+                    match if w1 = 0 then 1 else field pos w1 with
                     | 1 -> if live then (add objnumber (XRefPlain (f2, f3)); incr added)
                     | 2 -> if live then (add objnumber (XRefStream (f2, f3)); incr added)
                     | 0 -> frees =| objnumber
