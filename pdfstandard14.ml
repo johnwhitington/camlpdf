@@ -1,30 +1,43 @@
 (* The 14 Standard PDF Fonts (Widths and Kerns). *)
 open Pdfutil
 
+let input_of_afm afm =
+  Pdfio.input_of_string (Pdfio.string_of_bytes (Pdfcodec.decode_flate (Pdfio.bytes_of_string afm)))
+
 let read_afm afm =
-  let decompressed = Pdfio.string_of_bytes (Pdfcodec.decode_flate (Pdfio.bytes_of_string afm)) in
-  let headers, ws, ks, ws' = Pdfafm.read (Pdfio.input_of_string decompressed) in
+  let headers, ws, ks, ws' = Pdfafm.read (input_of_afm afm) in
     hashtable_of_dictionary headers,
     hashtable_of_dictionary ws,
     hashtable_of_dictionary (map (fun (c, c', k) -> (c, c'), k) ks),
     hashtable_of_dictionary ws'
 
+(* Kerns by glyph name, written as in our encoding tables, with a slash. *)
+let read_kerns afm =
+  hashtable_of_dictionary
+    (map (fun (n, n', k) -> ("/" ^ n, "/" ^ n'), k) (Pdfafm.read_kerns (input_of_afm afm)))
+
+let afms =
+  [Pdftext.TimesRoman, Pdfafmdata.times_roman_afm;
+   Pdftext.TimesBold, Pdfafmdata.times_bold_afm;
+   Pdftext.TimesItalic, Pdfafmdata.times_italic_afm;
+   Pdftext.TimesBoldItalic, Pdfafmdata.times_bold_italic_afm;
+   Pdftext.Helvetica, Pdfafmdata.helvetica_afm;
+   Pdftext.HelveticaBold, Pdfafmdata.helvetica_bold_afm;
+   Pdftext.HelveticaOblique, Pdfafmdata.helvetica_oblique_afm;
+   Pdftext.HelveticaBoldOblique, Pdfafmdata.helvetica_bold_oblique_afm;
+   Pdftext.Courier, Pdfafmdata.courier_afm;
+   Pdftext.CourierBold, Pdfafmdata.courier_bold_afm;
+   Pdftext.CourierOblique, Pdfafmdata.courier_oblique_afm;
+   Pdftext.CourierBoldOblique, Pdfafmdata.courier_bold_oblique_afm;
+   Pdftext.Symbol, Pdfafmdata.symbol_afm;
+   Pdftext.ZapfDingbats, Pdfafmdata.zapf_dingbats_afm]
+
 (* Main functions *)
 let tables =
-  [Pdftext.TimesRoman, memoize (fun () -> read_afm (Pdfafmdata.times_roman_afm ()));
-   Pdftext.TimesBold, memoize (fun () -> read_afm (Pdfafmdata.times_bold_afm ()));
-   Pdftext.TimesItalic, memoize (fun () -> read_afm (Pdfafmdata.times_italic_afm ()));
-   Pdftext.TimesBoldItalic, memoize (fun () -> read_afm (Pdfafmdata.times_bold_italic_afm ()));
-   Pdftext.Helvetica, memoize (fun () -> read_afm (Pdfafmdata.helvetica_afm ()));
-   Pdftext.HelveticaBold, memoize (fun () -> read_afm (Pdfafmdata.helvetica_bold_afm ()));
-   Pdftext.HelveticaOblique, memoize (fun () -> read_afm (Pdfafmdata.helvetica_oblique_afm ()));
-   Pdftext.HelveticaBoldOblique, memoize (fun () -> read_afm (Pdfafmdata.helvetica_bold_oblique_afm ()));
-   Pdftext.Courier, memoize (fun () -> read_afm (Pdfafmdata.courier_afm ()));
-   Pdftext.CourierBold, memoize (fun () -> read_afm (Pdfafmdata.courier_bold_afm ()));
-   Pdftext.CourierOblique, memoize (fun () -> read_afm (Pdfafmdata.courier_oblique_afm ()));
-   Pdftext.CourierBoldOblique, memoize (fun () -> read_afm (Pdfafmdata.courier_bold_oblique_afm ()));
-   Pdftext.Symbol, memoize (fun () -> read_afm (Pdfafmdata.symbol_afm ()));
-   Pdftext.ZapfDingbats, memoize (fun () -> read_afm (Pdfafmdata.zapf_dingbats_afm ()))]
+  map (fun (f, afm) -> (f, memoize (fun () -> read_afm (afm ())))) afms
+
+let kern_tables =
+  map (fun (f, afm) -> (f, memoize (fun () -> read_kerns (afm ())))) afms
 
 (* The height of a capital H divided by 2. Allows the text to be placed
 vertically aligned with its middle rather than baseline *)
@@ -44,9 +57,25 @@ let baseline_adjustment = function
   | Pdftext.Symbol -> 673 / 2 (* Based on left paren, not H, since no CapHeight in afm file. *)
   | Pdftext.ZapfDingbats -> 705 / 2 (* Based on majority of characters, not H, since no CapHeight in afm file, *)
 
-(* Calculate the width of a list of characters, taking account of kerning. *)
-let find_kern kerns key =
-  match tryfind kerns key with Some x -> x | None -> 0
+(* The kern between two glyphs, given their names. *)
+let glyph_kern f n n' =
+  match tryfind (lookup_failnull f kern_tables ()) (n, n') with Some k -> k | None -> 0
+
+(* The kern between two character codes in the given encoding. We go via glyph
+names, since the character codes in the AFM file are for the standard encoding,
+and many glyphs have none. Partially apply to the font and encoding when kerning
+more than one pair. *)
+let kern encoding f =
+  let kerns = lookup_failnull f kern_tables () in
+    if Hashtbl.length kerns = 0 then (fun _ _ -> 0) else
+      let encoding =
+        match encoding with Pdftext.ImplicitInFontFile -> Pdftext.StandardEncoding | e -> e
+      in
+      let names = Pdftext.table_of_encoding encoding in
+        fun c c' ->
+          match tryfind names c, tryfind names c' with
+          | Some n, Some n' -> begin match tryfind kerns (n, n') with Some k -> k | None -> 0 end
+          | _ -> 0
 
 (* Take character code --> character name --> width *)
 let find_width widths charname_to_width encoding encoding_table h =
@@ -63,19 +92,20 @@ let find_width widths charname_to_width encoding encoding_table h =
         Some x -> x
       | None -> 0 (* Really, a failure *)
 
-let rec width dokern widths charname_to_width encoding encoding_table kerns = function
+let rec width widths charname_to_width encoding encoding_table kern = function
   | [] -> 0
   | [h] -> find_width widths charname_to_width encoding encoding_table h
   | h::h'::t ->
       find_width widths charname_to_width encoding encoding_table h +
-      (if dokern then find_kern kerns (h, h') else 0) +
-      width dokern widths charname_to_width encoding encoding_table kerns (h'::t)
+      kern h h' +
+      width widths charname_to_width encoding encoding_table kern (h'::t)
 
 (* The main function. Give a font and the text string. *)
 let textwidth dokern encoding f s =
-  let _, widths, kerns, charname_to_width = lookup_failnull f tables () in
+  let _, widths, _, charname_to_width = lookup_failnull f tables () in
   let encoding_table = Pdftext.table_of_encoding encoding in
-  width dokern widths charname_to_width encoding encoding_table kerns (map int_of_char (explode s))
+  let kern = if dokern then kern encoding f else (fun _ _ -> 0) in
+    width widths charname_to_width encoding encoding_table kern (map int_of_char (explode s))
 
 (* Fast text width calculation for single codepoint. *)
 let charwidth encoding encoding_table f c =

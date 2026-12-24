@@ -9,6 +9,15 @@ val textwidth : bool -> Pdftext.encoding -> Pdftext.standard_font -> string -> i
     [Pdftext.table_of_encoding]. *)
 val charwidth : Pdftext.encoding -> (int, string) Hashtbl.t -> Pdftext.standard_font -> int -> int
 
+(** [kern encoding font c c'] is the kern, in millipoints, between character
+    codes [c] and [c'] in the given font and encoding, or zero if there is none.
+    It is usually negative, moving the characters together. When kerning more
+    than one pair, partially apply to the encoding and font just once. *)
+val kern : Pdftext.encoding -> Pdftext.standard_font -> int -> int -> int
+
+(** [glyph_kern font n n'] is the same, but given glyph names such as ["/A"]. *)
+val glyph_kern : Pdftext.standard_font -> string -> string -> int
+
 (** The appropriate amount to subtract from the y-coordinate of a 1pt text line
 to place it vertically centered around the y coordinate, rather than with the
 baseline at that y coordinate. *)

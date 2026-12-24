@@ -25,16 +25,22 @@ let string_starts_with sub s =
       in
         loop (sublength - 1)
 
+let remove_empty = lose (fun x -> String.length x < 5)
+
+let get_kerns lines =
+  map
+    read_kern_line
+    (remove_empty
+      (isolate
+        (string_starts_with "StartKernPairs")
+        (string_starts_with "EndKernPairs")
+        lines))
+
 let get_tables lines =
   let char_metrics_lines =
     isolate
       (string_starts_with "StartCharMetrics")
       (string_starts_with "EndCharMetrics")
-      lines
-  and kern_lines =
-    isolate
-      (string_starts_with "StartKernPairs")
-      (string_starts_with "EndKernPairs")
       lines
   and header_lines =
     map
@@ -42,14 +48,11 @@ let get_tables lines =
          let a, b = cleavewhile (neq ' ') (explode s) in (implode a, implode b))
       (takewhile (notpred (string_starts_with "C ")) lines)
   in
-    let remove_empty = lose (fun x -> String.length x < 5) in
     let charmetrics =
       map read_char_metrics_line (remove_empty char_metrics_lines)
     in
       let charmetrics_hash = hashtable_of_dictionary charmetrics in
-      let kerns =
-        map read_kern_line (remove_empty kern_lines)
-      in
+      let kerns = get_kerns lines in
         header_lines,
         option_map
           (fun (_, (c, w)) -> if c > -1 then Some (c, w) else None)
@@ -69,4 +72,8 @@ let read i =
     let lines = Pdfio.read_lines i in
       get_tables lines
   with
+    e -> failwith (Printexc.to_string e)
+
+let read_kerns i =
+  try get_kerns (Pdfio.read_lines i) with
     e -> failwith (Printexc.to_string e)

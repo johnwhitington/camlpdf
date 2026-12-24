@@ -19,6 +19,7 @@
 - Merging much when a file is included many times.
 - Annotations are no longer shared between copies of a page when merging
 - Pdfpage.fixup_duplicate_annots exposed, and now updates /P and /IRT
+- Pdfstandard14.kern, Pdfstandard14.glyph_kern and Pdfafm.read_kerns added.
 
 ## 2.9.4 (December 2026)
 
