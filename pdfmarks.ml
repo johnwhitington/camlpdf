@@ -170,8 +170,8 @@ let node_of_line pdf title target colour flags =
   Pdf.Dictionary
     (("/Title", Pdf.String title)::
      let dest = Pdfdest.pdfobject_of_destination target in
-       if dest = Pdf.Null then [] else
-         (match target with Pdfdest.Action a -> [("/A", a)] | _ -> [("/Dest", dest)])
+       (if dest = Pdf.Null then [] else
+          match target with Pdfdest.Action a -> [("/A", a)] | _ -> [("/Dest", dest)])
      @ (match colour with (0., 0., 0.) -> [] | (r, g, b) -> [("/C", Pdf.Array [Pdf.Real r; Pdf.Real g; Pdf.Real b])])
      @ (match flags with 0 -> [] | _ -> [("/F", Pdf.Integer flags)]))
 
