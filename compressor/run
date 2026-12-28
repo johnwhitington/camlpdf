@@ -3,6 +3,6 @@
 set -e
 cd "$(dirname "$0")"
 dune build --root .. ./compressor/compressor.exe
-for x in pdfglyphlist pdfafmdata pdfcmapdata pdfpredefinedcmaps; do
+for x in pdfglyphlist pdfafmdata pdfpredefinedcmaps; do
   ../_build/default/compressor/compressor.exe ../$x.source.ml ../$x.ml
 done
