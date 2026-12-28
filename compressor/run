@@ -1,4 +1,8 @@
-./compressor ../pdfglyphlist.source.ml ../pdfglyphlist.ml
-./compressor ../pdfafmdata.source.ml ../pdfafmdata.ml
-./compressor ../pdfcmapdata.source.ml ../pdfcmapdata.ml
-./compressor ../pdfpredefinedcmaps.source.ml ../pdfpredefinedcmaps.ml
+#!/bin/bash
+# Build the compressor, then regenerate the compressed sources with it.
+set -e
+cd "$(dirname "$0")"
+dune build --root .. ./compressor/compressor.exe
+for x in pdfglyphlist pdfafmdata pdfcmapdata pdfpredefinedcmaps; do
+  ../_build/default/compressor/compressor.exe ../$x.source.ml ../$x.ml
+done

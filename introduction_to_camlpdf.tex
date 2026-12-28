@@ -50,31 +50,21 @@ registered trademarks of Adobe Systems Incorporated.
 \chapterstyle{hangnum}
 \pagestyle{ruled}
 \section*{A First Program}
-You will require OCaml 5.1 or later, and \texttt{ocamlfind} to be installed on your system.
+You will require OCaml 5.1 or later, and \texttt{dune} 3.0 or later, to be installed on your system.
 
 To build \textsf{CamlPDF}, navigate to the source directory and type
-\begin{framed}
-\verb!make!
-\end{framed}
-
-\noindent You can then install \textsf{CamlPDF}:
-\begin{framed}
-\verb!make install!
-\end{framed}
-
-\noindent Alternatively, if you use \texttt{dune}, \textsf{CamlPDF} may be built with
 \begin{framed}
 \verb!dune build!
 \end{framed}
 
-
-\noindent To build the examples, navigate to the examples folder and type
+\noindent This builds the examples too. You can then install \textsf{CamlPDF}:
 \begin{framed}
-\verb!make!
+\verb!dune install!
 \end{framed}
+
 \noindent Now run a simple example to build the file \verb!hello.pdf!
 \begin{framed}
-\verb!./pdfhello!
+\verb!dune exec examples/pdfhello.exe!
 \end{framed}
 
 \noindent As an alternative to compiling CamlPDF yourself, you may use the \texttt{OPAM} package manager, if you have it installed:
@@ -390,7 +380,7 @@ val pdf : Pdf.t = ...
 
 
 \smallgap
-\noindent The HTML documentation for CamlPDF is built in \texttt{doc/camlpdf/html} when \textsf{CamlPDF} is built with \texttt{make}. You can, of course, eschew the top level and compile projects using the CamlPDF library directly: this gives native speeds and self-contained executables.
+\noindent The HTML documentation for CamlPDF is built in \texttt{\_build/default/\_doc/\_html} by \texttt{dune build @doc}, which requires \texttt{odoc}. You can, of course, eschew the top level and compile projects using the CamlPDF library directly: this gives native speeds and self-contained executables.
 
 \smallgap
 

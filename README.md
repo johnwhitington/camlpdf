@@ -30,13 +30,11 @@ If downloading from Github, obtain the correct source. This means choosing the
 tag for a particular version, such as "v2.9.4". The head of the master branch
 is unstable.
 
-CamlPDF requires OCaml 5.1 or later.
+CamlPDF requires OCaml 5.1 or later, and dune 3.0 or later.
 
-1. Run "make". This will build camlpdf.a, camlpdf.cma, camlpdf.cmxa and the
-   documentation (in doc/camlpdf/html).
+1. Run "dune build". This will build the library and the examples.
 
-2. If your environment has "ocamlfind", "make install" will install the
-   library. Otherwise, use the built outputs as you will.
+2. Run "dune install" to install the library.
 
 Alternatively, you can install the latest version with
 
@@ -47,8 +45,8 @@ opam install camlpdf
 Documentation
 ---
 
-The API documentation, which is built by the makefile in doc/camlpdf/html, can
-also be accessed online at
+The API documentation, which is built by "dune build @doc" in
+_build/default/_doc/_html (this requires odoc), can also be accessed online at
 [http://www.coherentpdf.com/camlpdf](http://www.coherentpdf.com/camlpdf).
 
 The file [introduction_to_camlpdf.pdf](introduction_to_camlpdf.pdf) will help
@@ -82,11 +80,6 @@ The file [rijndael-alg-fst.c](rijndael-alg-fst.c) was written by Vincent
 Rijmen, Antoon Bosselaers and Paulo Barreto.
 
 The file [sha2.c](sha2.c) was written by Olivier Gay.
-
-[OCamlMakefile](OCamlMakefile) was written by Markus Mottl. It is available
-here:
-
-[http://mmottl.github.io/ocaml-makefile/](http://mmottl.github.io/ocaml-makefile/)
 
 Sponsorship
 ---

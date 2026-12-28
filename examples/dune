@@ -1,0 +1,5 @@
+; Build all the examples
+(executables
+  (names pdfhello pdfdecomp pdfmergeexample pdfdraft pdftest pdfencrypt)
+  (libraries camlpdf)
+  (flags (-g)))
