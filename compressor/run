@@ -1,3 +1,4 @@
 ./compressor ../pdfglyphlist.source.ml ../pdfglyphlist.ml
 ./compressor ../pdfafmdata.source.ml ../pdfafmdata.ml
+./compressor ../pdfcmapdata.source.ml ../pdfcmapdata.ml
 ./compressor ../pdfpredefinedcmaps.source.ml ../pdfpredefinedcmaps.ml

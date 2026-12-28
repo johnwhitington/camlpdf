@@ -50,7 +50,7 @@ registered trademarks of Adobe Systems Incorporated.
 \chapterstyle{hangnum}
 \pagestyle{ruled}
 \section*{A First Program}
-You will require \texttt{ocamlfind} to be installed on your system. It comes with any modern installation of OCaml.
+You will require OCaml 5.1 or later, and \texttt{ocamlfind} to be installed on your system.
 
 To build \textsf{CamlPDF}, navigate to the source directory and type
 \begin{framed}
@@ -116,7 +116,8 @@ val pdf : Pdf.t =
    objects =
     {Pdf.maxobjnum = 4; parse = Some <fun>;
      pdfobjects = <abstr>;
-     object_stream_ids = <abstr>; log = []};
+     object_stream_ids = <abstr>; log = [];
+     read_through = None};
    trailerdict =
     Pdf.Dictionary
      [("/Root", Pdf.Indirect 3);
@@ -330,8 +331,8 @@ val actual_width : float = 199.98
 
 # let ops' =
     ops @
-      [Pdfops.Op_m (0., 0.);
-       Pdfops.Op_l (actual_width, 0.);
+      [Pdfops.Op_m {x = 0.; y = 0.};
+       Pdfops.Op_l {x = actual_width; y = 0.};
        Pdfops.Op_S];;
 val ops' : Pdfops.t list = ...
 \end{verbatim}

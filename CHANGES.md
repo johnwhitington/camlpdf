@@ -4,22 +4,23 @@
 
 - Write linearized files
 - CCITT Group 4 encoder is now native
-- On 64-bit platforms, whole numbers beyond the range of an OCaml int
-  were written as garbage (e.g 1e20 as -1).
+- Faster reading and writing, with lower memory use
+- Flate compression, encryption and decryption are shared among domains. Set
+  Pdfutil.max_domains to 1 to prevent this
+- Decryption is now lazy
+- The predefined CMaps are now included. See Pdfcmap.predefined
+- Many fixes to writing incremental updates and to reading earlier revisions
+- Pdf.read_through_copy, Pdf.page_count, Pdfpage.pdf_of_pages_prepare,
+  Pdfops.content_depth and Pdfops.remove_comments added
 - Encryption keys, salts and initialisation vectors now come from
   the operating system's cryptographically secure random number generator
-- Bytes undefined in PDFDocEncoding are read as the codepoint of the same
-  number, rather than raising an exception
-- Pdfdate.date_of_string lost a time zone offset given as hours only
 - Update miniz to 3.1.2 (fixes a possible infinite loop on malformed flate data)
 - Fix memory leak when a flate-compressed inline image was truncated or malformed
 - TIFF predictor now decoded at 1, 2, 4 and 16 bits per component, not just 8
 - TIFF predictor encoding: Pdfcodec.TIFF2 now works in encode_pdfstream
 - All PNG predictors (None, Sub, Up, Average, Paeth, Optimum) can now be
-- Merging much when a file is included many times.
-- Annotations are no longer shared between copies of a page when merging
-- Pdfpage.fixup_duplicate_annots exposed, and now updates /P and /IRT
-- Pdfstandard14.kern, Pdfstandard14.glyph_kern and Pdfafm.read_kerns added.
+  encoded
+- Merging is much faster when a file is included many times
 
 ## 2.9.4 (December 2026)
 

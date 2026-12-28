@@ -143,7 +143,7 @@ let name_to_standard =
   0o152; "/k", 0o153; "/l", 0o154; "/less", 0o074; "/lslash", 0o370; "/m",
   0o155; "/macron", 0o305; "/n", 0o156; "/nine", 0o071; "/numbersign", 0o043;
   "/o", 0o157; "/oe", 0o372; "/ogonek", 0o316; "/one", 0o061; "/ordfeminine",
-  0o343; "/ordmasculine", 0o353; "/oslash", 0o361; "/p", 0o160; "/paragraph",
+  0o343; "/ordmasculine", 0o353; "/oslash", 0o371; "/p", 0o160; "/paragraph",
   0o266; "/parenleft", 0o050; "/parenright", 0o051; "/percent", 0o045;
   "/period", 0o056; "/periodcentered", 0o264; "/perthousand", 0o275; "/plus",
   0o053; "/q", 0o161; "/question", 0o077; "/questiondown", 0o277; "/quotedbl",
@@ -155,9 +155,10 @@ let name_to_standard =
   0o304; "/two", 0o062; "/u", 0o165; "/underscore", 0o137; "/v", 0o166; "/w",
   0o167; "/x", 0o170; "/y", 0o171; "/yen", 0o245; "/z", 0o172; "/zero", 0o060]
  
-(* Mac Roman Encoding *)
+(* Mac Roman Encoding. /space has two codes: the usual one must come last, since
+it is then the one found when looking up the code for a name. *)
 let name_to_macroman =
-  ["/A", 0o101; "/AE", 0o256; "/Aacute", 0o347; "/Acircumflex", 0o345;
+  ["/space", 0o312; "/A", 0o101; "/AE", 0o256; "/Aacute", 0o347; "/Acircumflex", 0o345;
   "/Adieresis", 0o200; "/Agrave", 0o313; "/Aring", 0o201; "/Atilde", 0o314;
   "/B", 0o102; "/C", 0o103; "/Ccedilla", 0o202; "/D", 0o104; "/E", 0o105;
   "/Eacute", 0o203; "/Ecircumflex", 0o346; "/Edieresis", 0o350; "/Egrave",
@@ -186,13 +187,13 @@ let name_to_macroman =
   0o065; "/fl", 0o337; "/florin", 0o304; "/four", 0o064; "/fraction", 0o332;
   "/g", 0o147; "/germandbls", 0o247; "/grave", 0o140; "/greater", 0o076;
   "/guillemotleft", 0o307; "/guillemotright", 0o310; "/guilsinglleft", 0o334;
-  "/guilsinglright", 0o335; "/h", 0o150; "/hungrumlaut", 0o375; "/hyphen",
+  "/guilsinglright", 0o335; "/h", 0o150; "/hungarumlaut", 0o375; "/hyphen",
   0o055; "/i", 0o151; "/iacute", 0o222; "/icircumflex", 0o224; "/idieresis",
   0o225; "/igrave", 0o223; "/j", 0o152; "/k", 0o153; "/l", 0o154; "/less",
   0o074; "/logicalnot", 0o302; "/m", 0o155; "/macron", 0o370; "/mu", 0o265;
   "/n", 0o156; "/nine", 0o071; "/ntilde", 0o226; "/numbersign", 0o043; "/o",
   0o157; "/oacute", 0o227; "/ocircumflex", 0o231; "/odieresis", 0o232; "/oe",
-  0o317; "/ogonek", 0o376; "/one", 0o061; "/ordfeminine", 0o273;
+  0o317; "/ogonek", 0o376; "/ograve", 0o230; "/one", 0o061; "/ordfeminine", 0o273;
   "/ordmasculine", 0o274; "/oslash", 0o277; "/otilde", 0o233; "/p", 0o160;
   "/paragraph", 0o246; "/parenleft", 0o050; "/parenright", 0o051; "/percent",
   0o045; "/period", 0o056; "/periodcentered", 0o341; "/perthousand", 0o344;
@@ -206,9 +207,11 @@ let name_to_macroman =
   0o367; "/trademark", 0o252; "/two", 0o062; "/u", 0o165; "/uacute", 0o234;
   "/ucircumflex", 0o236; "/udieresis", 0o237; "/ugrave", 0o235; "/underscore",
   0o137; "/v", 0o166; "/w", 0o167; "/x", 0o170; "/y", 0o171; "/ydieresis",
-  0o330; "/yen", 0o264; "/z", 0o172; "/zero", 0o060; (*"/space", 0o312*)] (*FIXME: see below*)
+  0o330; "/yen", 0o264; "/z", 0o172; "/zero", 0o060]
 
-(* Win Ansi Encoding *)
+(* Win Ansi Encoding. The standard also has /space at 0o240 and /hyphen at 0o255.
+We leave them out, so that when extracting text those codes give U+00A0 (no-break
+space) and U+00AD (soft hyphen), rather than a plain space and hyphen. *)
 let name_to_win =
   ["/A", 0o101; "/AE", 0o306; "/Aacute", 0o301; "/Acircumflex", 0o302;
   "/Adieresis", 0o304; "/Agrave", 0o300; "/Aring", 0o305; "/Atilde", 0o303;
@@ -261,8 +264,7 @@ let name_to_win =
   "/twosuperior", 0o262; "/u", 0o165; "/uacute", 0o372; "/ucircumflex", 0o373;
   "/udieresis", 0o374; "/ugrave", 0o371; "/underscore", 0o137; "/v", 0o166;
   "/w", 0o167; "/x", 0o170; "/y", 0o171; "/yacute", 0o375; "/ydieresis", 0o377;
-  "/yen", 0o245; "/z", 0o172; "/zcaron", 0o236; "/zero", 0o060;(* "/space", 0o240;
-  "/hyphen", 0o255*)] (*FIXME: need these rules back in, but only in the reverse.. To make 1-to-1?*)
+  "/yen", 0o245; "/z", 0o172; "/zcaron", 0o236; "/zero", 0o060]
 
 (* Mac Expert Encoding *)
 let name_to_macexpert =
@@ -291,14 +293,13 @@ let name_to_macexpert =
   0o172; "/ampersandsmall", 0o046; "/asuperior", 0o201; "/bsuperior", 0o365;
   "/centinferior", 0o251; "/centoldstyle", 0o043; "/centsuperior", 0o202;
   "/colon", 0o072; "/colonmonetary", 0o173; "/comma", 0o054; "/commainferior",
-  0o262; "/commasuperior", 0o370; "/dollarinferior", 0o266; "/dollaroldstyle",
-  0o044; "/dsuperior", 0o353; "/eightinferior", 0o245; "/eightoldstyle", 0o070;
+  0o262; "/commasuperior", 0o370; "/dollarinferior", 0o266; "/dollaroldstyle", 0o044; "/dollarsuperior", 0o045; "/dsuperior", 0o353; "/eightinferior", 0o245; "/eightoldstyle", 0o070;
   "/eightsuperior", 0o241; "/esuperior", 0o344; "/exclamdownsmall", 0o326;
   "/exclamsmall", 0o041; "/ff", 0o126; "/ffi", 0o131; "/ffl", 0o132; "/fi",
   0o127; "/figuredash", 0o320; "/fiveeighths", 0o114; "/fiveinferior", 0o260;
   "/fiveoldstyle", 0o065; "/fivesuperior", 0o336; "/fl", 0o130; "/fourinferior",
   0o242; "/fouroldstyle", 0o064; "/foursuperior", 0o335; "/fraction", 0o057;
-  "/hyphen", 0o055; "/hypheninferior", 0o137; "/hyphensuperior", 0o137;
+  "/hyphen", 0o055; "/hypheninferior", 0o137; "/hyphensuperior", 0o321;
   "/isuperior", 0o351; "/lsuperior", 0o361; "/msuperior", 0o367;
   "/nineinferior", 0o273; "/nineoldstyle", 0o071; "/ninesuperior", 0o341;
   "/nsuperior", 0o366; "/onedotenleader", 0o053; "/oneeighth", 0o112;
@@ -329,11 +330,11 @@ let name_to_symbol =
   0o132; "/aleph", 0o300; "/alpha", 0o141; "/ampersand", 0o046; "/angle", 0o320;
   "/angleleft", 0o341; "/angleright", 0o361; "/approxequal", 0o273;
   "/arrowboth", 0o253; "/arrowdblboth", 0o333; "/arrowdbldown", 0o337;
-  "/arrowdblleft", 0o334; "/arrowdblright", 0o336; "/arrowhorizex", 0o276;
+  "/arrowdblleft", 0o334; "/arrowdblright", 0o336; "/arrowdblup", 0o335; "/arrowdown", 0o257; "/arrowhorizex", 0o276;
   "/arrowleft", 0o254; "/arrowright", 0o256; "/arrowup", 0o255; "/arrowvertex",
   0o275; "/asteriskmath", 0o052; "/bar", 0o174; "/beta", 0o142; "/braceleft",
   0o173; "/braceright", 0o175; "/bracelefttp", 0o354; "/braceleftmid", 0o355;
-  "/braceleftbt", 0o376; "/bracerighttp", 0o374; "/bracerightmid", 0o375;
+  "/braceleftbt", 0o356; "/bracerighttp", 0o374; "/bracerightmid", 0o375;
   "/bracerightbt", 0o376; "/braceex", 0o357; "/bracketleft", 0o133;
   "/bracketright", 0o135; "/bracketlefttp", 0o351; "/bracketleftex", 0o352;
   "/bracketleftbt", 0o353; "/bracketrighttp", 0o371; "/bracketrightex", 0o372;
@@ -358,18 +359,17 @@ let name_to_symbol =
   "/parenleftex", 0o347; "/parenleftbt", 0o350; "/parenrighttp", 0o366;
   "/parenrightex", 0o367; "/parenrightbt", 0o370; "/partialdiff", 0o266;
   "/percent", 0o045; "/period", 0o056; "/perpendicular", 0o136; "/phi", 0o146;
-  "/phi1", 0o152; "/pi", 0o160; "/plus", 0o153; "/plusminus", 0o261; "/product",
+  "/phi1", 0o152; "/pi", 0o160; "/plus", 0o053; "/plusminus", 0o261; "/product",
   0o325; "/propersubset", 0o314; "/propersuperset", 0o311; "/proportional",
   0o265; "/psi", 0o171; "/question", 0o077; "/radical", 0o326; "/radicalex",
   0o140; "/reflexsubset", 0o315; "/reflexsuperset", 0o312; "/registersans",
   0o342; "/registerserif", 0o322; "/rho", 0o162; "/second", 0o262; "/semicolon",
   0o073; "/seven", 0o067; "/sigma", 0o163; "/sigma1", 0o126; "/similar", 0o176;
-  "/six", 0o066; "/slash", 0o157; "/space", 0o040; "/spade", 0o252; "/suchthat",
+  "/six", 0o066; "/slash", 0o057; "/space", 0o040; "/spade", 0o252; "/suchthat",
   0o047; "/summation", 0o345; "/tau", 0o164; "/therefore", 0o134; "/theta",
   0o161; "/theta1", 0o112; "/three", 0o063; "/trademarksans", 0o344;
   "/trademarkserif", 0o324; "/two", 0o062; "/underscore", 0o137; "/union",
-  0o310; "/universal", 0o042; "/upsilon", 0o165; "/weierstrass", 0o303; "/xi",
-  0o303; "/zero", 0o060; "/zeta", 0o172]
+  0o310; "/universal", 0o042; "/upsilon", 0o165; "/weierstrass", 0o303; "/xi", 0o170; "/zero", 0o060; "/zeta", 0o172]
 
 (* 6. Dingbats encoding *)
 let name_to_dingbats = 
@@ -392,6 +392,9 @@ let name_to_dingbats =
   "/a203", 0o160; "/a75", 0o161; "/a204", 0o162; "/a76", 0o163; "/a77", 0o164;
   "/a78", 0o165; "/a79", 0o166; "/a81", 0o167; "/a82", 0o170; "/a83", 0o171;
   "/a84", 0o172; "/a97", 0o173; "/a98", 0o174; "/a99", 0o175; "/a100", 0o176;
+  "/a89", 0o200; "/a90", 0o201; "/a93", 0o202; "/a94", 0o203; "/a91", 0o204;
+  "/a92", 0o205; "/a205", 0o206; "/a85", 0o207; "/a206", 0o210; "/a86", 0o211;
+  "/a87", 0o212; "/a88", 0o213; "/a95", 0o214; "/a96", 0o215;
   "/a101", 0o241; "/a102", 0o242; "/a103", 0o243; "/a104", 0o244; "/a106",
   0o245; "/a107", 0o246; "/a108", 0o247; "/a112", 0o250; "/a111", 0o251;
   "/a110", 0o252; "/a109", 0o253; "/a120", 0o254; "/a121", 0o255; "/a122",
@@ -532,16 +535,16 @@ let truetypemap_arr =
 "/G4B", [0x004B]; "/G4C", [0x004C]; "/G4D", [0x004D]; "/G4E", [0x004E];
 "/G4F", [0x004F]; "/G5A", [0x005A]; "/G5B", [0x005B]; "/G5C", [0x005C];
 "/G5D", [0x005D]; "/G5E", [0x005E]; "/G5F", [0x005F]; "/G6A", [0x006A];
-"/G6B", [0x006B]; "/G6C", [0x006C]; "/G6D", [0x002D]; "/G6E", [0x006E];
+"/G6B", [0x006B]; "/G6C", [0x006C]; "/G6D", [0x006D]; "/G6E", [0x006E];
 "/G6F", [0x006F]; "/G7A", [0x007A]; "/G7B", [0x007B]; "/G7C", [0x007C];
-"/G7D", [0x007D]; "/G7E", [0x007E]; "/G8A", [0x008A]; "/G8B", [0x008B];
-"/G8C", [0x008C]; "/G9A", [0x009A]; "/G9B", [0x009B]; "/G9C", [0x009C];
+"/G7D", [0x007D]; "/G7E", [0x007E]; "/G8A", [0x0160]; "/G8B", [0x2039];
+"/G8C", [0x0152]; "/G9A", [0x0161]; "/G9B", [0x203A]; "/G9C", [0x0153]; "/G9F", [0x0178];
 "/GA0", [0x00A0]; "/GA1", [0x00A1]; "/GA2", [0x00A2]; "/GA3", [0x00A3];
 "/GA4", [0x00A4]; "/GA5", [0x00A5]; "/GA6", [0x00A6]; "/GA7", [0x00A7];
 "/GA8", [0x00A8]; "/GA9", [0x00A9]; "/GAA", [0x00AA]; "/GAB", [0x00AB];
 "/GAC", [0x00AC]; "/GAD", [0x00AD]; "/GAE", [0x00AE]; "/GAF", [0x00AF];
 "/GB0", [0x00B0]; "/GB1", [0x00B1]; "/GB2", [0x00B2]; "/GB3", [0x00B3];
-"/GB4", [0x00B4]; "/GB5", [0x00B5]; "/GA6", [0x00B6]; "/GB7", [0x00B7];
+"/GB4", [0x00B4]; "/GB5", [0x00B5]; "/GB6", [0x00B6]; "/GB7", [0x00B7];
 "/GB8", [0x00B8]; "/GB9", [0x00B9]; "/GBA", [0x00BA]; "/GBB", [0x00BB];
 "/GBC", [0x00BC]; "/GBD", [0x00BD]; "/GBE", [0x00BE]; "/GBF", [0x00BF];
 "/GC0", [0x00C0]; "/GC1", [0x00C1]; "/GC2", [0x00C2]; "/GC3", [0x00C3];

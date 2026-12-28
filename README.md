@@ -30,6 +30,8 @@ If downloading from Github, obtain the correct source. This means choosing the
 tag for a particular version, such as "v2.9.4". The head of the master branch
 is unstable.
 
+CamlPDF requires OCaml 5.1 or later.
+
 1. Run "make". This will build camlpdf.a, camlpdf.cma, camlpdf.cmxa and the
    documentation (in doc/camlpdf/html).
 

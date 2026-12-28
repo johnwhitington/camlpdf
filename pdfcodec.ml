@@ -1342,25 +1342,25 @@ let decode_jbig2 jbig2globals jbig2dec i =
     (match jbig2globals with Some _ -> Filename.temp_file "cpdf" "jb2globals" | _ -> ""),
     Filename.temp_file "cpdf" "jb2out"
   in
-  contents_to_file ~filename:f_i (Pdfio.string_of_input i);
-  begin match jbig2globals with
-  | Some b -> contents_to_file ~filename:f_globals (Pdfio.string_of_bytes b)
-  | None -> ()
-  end;
-  let outcode =
+  let remove f = if f <> "" then try Sys.remove f with Sys_error _ -> () in
+  let run () =
+    contents_to_file ~filename:f_i (Pdfio.string_of_input i);
+    begin match jbig2globals with
+    | Some b -> contents_to_file ~filename:f_globals (Pdfio.string_of_bytes b)
+    | None -> ()
+    end;
     let command = (Filename.quote_command jbig2dec (["-e"] @ (if f_globals = "" then [] else [f_globals]) @ [f_i] @ ["-o"; f_out])) in
       begin match Sys.getenv_opt "CAMLPDF_SHOW_EXT" with
       | Some "true" -> flprint (command ^ "\n")
       | _ -> ()
       end;
-      Sys.command command
+      if Sys.command command = 0
+        then contents_of_file f_out
+        else raise (DecodeNotSupported "jbig2dec return code non-zero")
   in
   let data =
-    if outcode = 0 then contents_of_file f_out else raise (DecodeNotSupported "jbig2dec return code non-zero")
+    Fun.protect ~finally:(fun () -> iter remove [f_i; f_globals; f_out]) run
   in
-  Sys.remove f_i;
-  if f_globals <> "" then Sys.remove f_globals;
-  Sys.remove f_out;
   try decode_jbig2dec_pbm data with _ -> raise (DecodeNotSupported "jbig2dec produced output which could not be read")
 
 (* Decoding PDF streams *)
@@ -1514,8 +1514,26 @@ let apply_predictor params decoded =
       with
         _ -> raise (Couldn'tDecodeStream "Predictor")
 
+(* Make /Filter, /F, /DecodeParms and /DP direct, and the elements too if they
+are arrays. A null entry is the same as an absent one, so is removed. d is a
+name -> pdfobject map. *)
+let prepare_decoder pdf d =
+  option_map
+    (function
+     | (("/Filter" | "/F" | "/DecodeParms" | "/DP") as k, v) ->
+         begin match Pdf.direct pdf v with
+         | Pdf.Null -> None
+         | Pdf.Array a -> Some (k, Pdf.Array (map (Pdf.direct pdf) a))
+         | v -> Some (k, v)
+         end
+     | x -> Some x)
+    d
+
 (* Decode at most one stage. *)
 let decode_one ?jbig2dec pdf dict source =
+  let dict =
+    match dict with Pdf.Dictionary d -> Pdf.Dictionary (prepare_decoder pdf d) | d -> d
+  in
   match Pdf.lookup_direct_orelse pdf "/Filter" "/F" dict with
   | None | Some (Pdf.Array []) ->
       begin match source with
@@ -1528,25 +1546,15 @@ let decode_one ?jbig2dec pdf dict source =
   | _ ->
     raise (Pdf.PDFError "PDF.decode: Bad filter specification")
 
-(* Need to make sure /Filter, /F, /DecodeParms, /DP are not indirect. d on entry
-is a name -> pdfobject map *)
-let prepare_decoder pdf d =
-  map
-    (function
-        (("/Filter" | "/F" | "/DecodeParms" | "/DP") as k, v) ->
-          k, Pdf.direct pdf v
-     | x -> x)
-    d
-
 (* Remove a single decoder from a filter list. Also remove the first entry of a
  DecodeParms array *)
 let remove_decoder d =
   let d' =
     match lookup "/Filter" d, lookup "/F" d with
     | None, None -> d
-    | Some (Pdf.Name _ | Pdf.Array [_]), None ->
+    | Some (Pdf.Name _ | Pdf.Array ([] | [_])), None ->
         lose (fun (n, _) -> n = "/Filter") d
-    | None, Some (Pdf.Name _ | Pdf.Array [_]) ->
+    | None, Some (Pdf.Name _ | Pdf.Array ([] | [_])) ->
         lose (fun (n, _) -> n = "/F") d
     | Some (Pdf.Array (_::t)), _ -> replace "/Filter" (Pdf.Array t) d
     | _, Some (Pdf.Array (_::t)) -> replace "/F" (Pdf.Array t) d
@@ -1897,11 +1905,13 @@ let predecode_flate pdf streams =
           (* The checks made by decode_pdfstream and decode_pdfstream_onestage. *)
           begin match Pdf.direct pdf (Pdf.lookup_fail "no /Length" pdf "/Length" dict) with
           | Pdf.Integer _ ->
+              let d = prepare_decoder pdf d in
+              let dict = Pdf.Dictionary d in
               begin match Pdf.lookup_direct_orelse pdf "/Filter" "/F" dict with
               | Some (Pdf.Name ("/FlateDecode" | "/Fl"))
               | Some (Pdf.Array (Pdf.Name ("/FlateDecode" | "/Fl")::_)) ->
                   let params = predictor_params pdf dict in
-                  let d' = remove_decoder (prepare_decoder pdf d) in
+                  let d' = remove_decoder d in
                     Some (r, contents, data, (params, d'))
               | _ -> None
               end

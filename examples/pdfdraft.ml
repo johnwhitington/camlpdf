@@ -36,11 +36,11 @@ let substitute =
     [Pdfops.Op_q;
      Pdfops.Op_w 0.;
      Pdfops.Op_G 0.;
-     Pdfops.Op_re (0., 0., 1., 1.);
-     Pdfops.Op_m (0., 0.);
-     Pdfops.Op_l (1., 1.);
-     Pdfops.Op_m (0., 1.);
-     Pdfops.Op_l (1., 0.);
+     Pdfops.Op_re {rx = 0.; ry = 0.; rw = 1.; rh = 1.};
+     Pdfops.Op_m {x = 0.; y = 0.};
+     Pdfops.Op_l {x = 1.; y = 1.};
+     Pdfops.Op_m {x = 0.; y = 1.};
+     Pdfops.Op_l {x = 1.; y = 0.};
      Pdfops.Op_S;
      Pdfops.Op_Q]
 

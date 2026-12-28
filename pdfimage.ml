@@ -111,9 +111,29 @@ let decode_defaults pdf resources entry image =
       | None -> x (* Because image masks don't have a colourspace *)
       | Some cspace ->
           match Pdfspace.read_colourspace pdf resources cspace with
-          (* Again. A bodge. Need to sort out indexed decoding properly. *)
+          (* See decode_indexed. *)
           | Pdfspace.Indexed (_, _) -> None
           | _ -> x
+
+(* Apply an explicit /Decode to the palette of an indexed colour space, so that
+the samples may then be looked up as they are. Decoded indices are rounded, and
+those beyond the ends of the palette taken to be its first or last entry. *)
+let decode_indexed pdf entry bpc space =
+  match space, entry with
+  | Pdfspace.Indexed (base, table), Some (Pdf.Array [dmin; dmax])
+      when bpc >= 1 && bpc <= 8 && Hashtbl.length table > 0 ->
+        let maxval = (1 lsl bpc) - 1 in
+        let dmin = Pdf.getnum pdf dmin and dmax = Pdf.getnum pdf dmax in
+          if dmin = 0. && dmax = float maxval then space else
+            let last = float (Hashtbl.length table - 1) in
+            let table' = Hashtbl.create (maxval + 1) in
+              for x = 0 to maxval do
+                let v = dmin +. float x *. (dmax -. dmin) /. float maxval in
+                let index = toint (Float.round (Float.min last (Float.max 0. v))) in
+                  Hashtbl.add table' x (Hashtbl.find table index)
+              done;
+              Pdfspace.Indexed (base, table')
+  | _ -> space
 
 (* Decode until it is either plain or a type of decoding we can't deal with
 natively. *) 
@@ -349,7 +369,7 @@ let read_separation_cmyk_as_rgb24 f width height s =
       let v = bget s p in
         try
           match Pdffun.eval_function f [float v /. 255.] with
-          | [c; y; m; k] ->
+          | [c; m; y; k] ->
               let c = toint (c *. 255.)
               and m = toint (m *. 255.)
               and y = toint (y *. 255.)
@@ -366,6 +386,23 @@ let read_separation_cmyk_as_rgb24 f width height s =
     done;
     s'
 
+(* 1bpp indexed, rows padded to bytes. We expand to one byte per index. An index
+beyond the end of the palette is taken to be the last entry. *)
+let read_1bpp_indexed_as_rgb24 base table width height s =
+  let stride = (width + 7) / 8 in
+  let last = Hashtbl.length table - 1 in
+  let indices = mkbytes (width * height) in
+    for y = 0 to height - 1 do
+      for x = 0 to width - 1 do
+        let bit = (bget s (y * stride + x / 8) lsr (7 - x land 7)) land 1 in
+          bset indices (y * width + x) (min bit last)
+      done
+    done;
+    match base, Hashtbl.find_opt table 0 with
+    | Pdfspace.Lab (p, q, rs), _ -> read_8bpp_lab_indexed_as_rgb24 table width height p q rs indices
+    | _, Some [_; _; _; _] -> read_8bpp_cmyk_indexed_as_rgb24 table width height indices
+    | _ -> read_8bpp_indexed_as_rgb24 table width height indices
+
 let rec read_raw_image size colspace bpc pdf resources width height dict data =
   match size, colspace, bpc with
   | size, (Pdfspace.DeviceRGB | Pdfspace.CalRGB _), Some (Pdf.Integer 8)
@@ -377,6 +414,9 @@ let rec read_raw_image size colspace bpc pdf resources width height dict data =
   | size, (Pdfspace.DeviceGray | Pdfspace.CalGray _), Some (Pdf.Integer 8)
       when size >= width * height ->
         Raw (width, height, BPP24, read_gray_8bpp_as_rgb24 width height data)
+  | size, Pdfspace.Indexed (base, table), Some (Pdf.Integer 1)
+      when size >= (width + 7) / 8 * height ->
+        Raw (width, height, BPP24, read_1bpp_indexed_as_rgb24 base table width height data)
   | size, _, Some (Pdf.Integer 1)
       when size >= width * height / 8 ->
         Raw (width, height, BPP24, read_1bpp_as_rgb24 width height data)
@@ -484,13 +524,13 @@ let get_image_24bpp pdf resources stream =
     in
       decode_to_image pdf stream;
       match stream with
-      | Pdf.Stream {contents = (Pdf.Dictionary d) as dict, Pdf.Got s} ->
+      | Pdf.Stream {contents = (Pdf.Dictionary _) as dict, Pdf.Got s} ->
           let get_decode () =
             let decode_entry = Pdf.lookup_direct_orelse pdf "/Decode" "/D" dict in
               let decode_entry = decode_defaults pdf resources decode_entry dict in
                   match decode_entry with
                   | Some (Pdf.Array nums) ->
-                      Some (map (function (Pdf.Real n) -> n | _ -> 0.) nums)
+                      Some (map (fun n -> try Pdf.getnum pdf n with _ -> 0.) nums)
                   | _ -> None
           in
             begin match Pdf.lookup_direct_orelse pdf "/Filter" "/F" dict with
@@ -506,7 +546,11 @@ let get_image_24bpp pdf resources stream =
                 (* Decode the samples themselves, one function per component of the
                    colour space, before their conversion to 24 bits per pixel (which
                    changes the number of components, e.g. for DeviceCMYK). *)
-                let space = colspace pdf dict resources in
+                let space =
+                  decode_indexed
+                    pdf (Pdf.lookup_direct_orelse pdf "/Decode" "/D" dict) bpc
+                    (colspace pdf dict resources)
+                in
                 let s =
                   match space with
                   (* The samples are palette indices, not colour components. *)
@@ -527,13 +571,19 @@ let get_image_24bpp pdf resources stream =
             | Some (Pdf.Name "/JBIG2Decode")
             | Some (Pdf.Array [Pdf.Name "/JBIG2Decode"]) ->
                 let globals =
-                  match lookup "/DecodeParms" d with
-                  | Some (Pdf.Dictionary d) ->
-                      begin match lookup "/JBIG2Globals" d with
-                      | Some (Pdf.Indirect i) -> Some i
-                      | _ -> None
-                      end
-                  | _ -> None
+                  let parms =
+                    match Pdf.lookup_direct_orelse pdf "/DecodeParms" "/DP" dict with
+                    | Some (Pdf.Array (p::_)) -> Pdf.direct pdf p
+                    | Some p -> p
+                    | None -> Pdf.Null
+                  in
+                    match parms with
+                    | Pdf.Dictionary d ->
+                        begin match lookup "/JBIG2Globals" d with
+                        | Some (Pdf.Indirect i) -> Some i
+                        | _ -> None
+                        end
+                    | _ -> None
                 in
                   JBIG2 (s, get_decode (), globals)
             | Some (Pdf.Name "/JPXDecode")

@@ -1034,8 +1034,20 @@ let fixup_duplicate_annots pdf =
     (fun (e, n) pagerefnum ->
        if e <> n then
          begin
-           let annots = Pdf.Array (map (fun i -> Pdf.Indirect i) n) in
-             Pdf.addobj_given_num pdf (pagerefnum, Pdf.add_dict_entry (Pdf.lookup_obj pdf pagerefnum) "/Annots" annots)
+           let page = Pdf.lookup_obj pdf pagerefnum in
+           (* Renumber the indirect annotations, keeping any direct ones. *)
+           let rec renumber n annots =
+             match n, annots with
+             | i::is, Pdf.Indirect _::t -> Pdf.Indirect i::renumber is t
+             | _, h::t -> h::renumber n t
+             | _, [] -> []
+           in
+           let annots =
+             match Pdf.lookup_direct pdf "/Annots" page with
+             | Some (Pdf.Array a) -> renumber n a
+             | _ -> map (fun i -> Pdf.Indirect i) n
+           in
+             Pdf.addobj_given_num pdf (pagerefnum, Pdf.add_dict_entry page "/Annots" (Pdf.Array annots))
          end;
        iter
          (fun i ->

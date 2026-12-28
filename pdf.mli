@@ -431,7 +431,8 @@ val string_of_pdf : pdfobject -> string
 (** Calculate a string of a pdf object, but include binary data too. *)
 val string_of_pdf_including_data : pdfobject -> string
 
-(** For debug, print out the PDF's objects to standard output. *)
+(** For debug, log the trailer dictionary and all the PDF's objects with
+[Pdfe.log]. *)
 val debug_whole_pdf : t -> unit
 
 (** Convert a PDF string to Hex PDF string representation *)

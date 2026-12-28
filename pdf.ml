@@ -198,7 +198,9 @@ let pdfobjmap_remove key map =
     end
 
 (* Iterate in order of object number. Objects added during the iteration may or
-may not be visited. *)
+may not be visited. Those already there are, unless removed: adding or replacing
+an object may move others from [far] to [dense] while we are iterating over
+[far], so we must look in both. *)
 let pdfobjmap_iter f map =
   let k = ref 0 in
     while !k < Array.length map.dense do
@@ -208,7 +210,7 @@ let pdfobjmap_iter f map =
     done;
     if Hashtbl.length map.far > 0 then
       iter
-        (fun k -> match Hashtbl.find_opt map.far k with Some d -> f k d | None -> ())
+        (fun k -> match pdfobjmap_find_opt k map with Some d -> f k d | None -> ())
         (sort compare (Hashtbl.fold (fun k _ a -> k::a) map.far []))
 
 let pdfobjmap_copy map =
