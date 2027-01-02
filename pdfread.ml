@@ -1738,11 +1738,6 @@ let sanitize_trailerdict l trailerdict =
               (remove "/Filter"
                 (remove "/DecodeParms" trailerdict))))))))
 
-(* FIXME: Further ideas for monster_squeezed.pdf - too many intermediate data
-   structures here - should we split the xref table into two instead of
-   splitting it into plain / stream ones on-the-fly all the time? Also,
-   generally too many lists. *)
-
 (* Read a PDF from a channel. If [opt], streams are read immediately into
 memory. Revisions are counted back from the end of the file: 1 = the latest
 revision (the default), 2 = the one before it, and so on, up to the number of
