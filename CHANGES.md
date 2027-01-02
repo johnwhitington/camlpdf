@@ -12,16 +12,13 @@
 - Decryption is now lazy
 - The predefined CMaps are now included. See Pdfcmap.predefined
 - Many fixes to writing incremental updates and to reading earlier revisions
-- Pdf.read_through_copy, Pdf.page_count, Pdfpage.pdf_of_pages_prepare,
-  Pdfops.content_depth and Pdfops.remove_comments added
 - Encryption keys, salts and initialisation vectors now come from
   the operating system's cryptographically secure random number generator
 - Update miniz to 3.1.2 (fixes a possible infinite loop on malformed flate data)
 - Fix memory leak when a flate-compressed inline image was truncated or malformed
 - TIFF predictor now decoded at 1, 2, 4 and 16 bits per component, not just 8
 - TIFF predictor encoding: Pdfcodec.TIFF2 now works in encode_pdfstream
-- All PNG predictors (None, Sub, Up, Average, Paeth, Optimum) can now be
-  encoded
+- All PNG predictors can now be encoded
 - Merging is much faster when a file is included many times
 - Fix reading of hybrid files whose /XRefStm lists absent object streams
 - Pdf.lookup_direct now returns None for an indirect reference to null
