@@ -52,8 +52,8 @@ and t =
 
 (* Printing functions *)
 
-(* Build a string of a calculator function. For debug only, since could exceed
-string length limit. *)
+(* Build a string of a calculator function. This is a valid program, so reals are
+written without exponents, which PDF does not allow. *)
 let rec string_of_calculator_inner = function
   | If l ->
       string_of_calculator l ^ " if"
@@ -61,7 +61,7 @@ let rec string_of_calculator_inner = function
       string_of_calculator l ^ " " ^ string_of_calculator l' ^ " ifelse"
   | Bool true -> "true"
   | Bool false -> "false"
-  | Float f -> string_of_float f
+  | Float f -> Printf.sprintf "%.15f" f
   | Int i -> Int32.to_string i
   | Abs -> "abs" | Add -> "add" | Atan -> "atan" | Ceiling -> "ceiling"
   | Cos -> "cos" | Cvi -> "cvi" | Cvr -> "cvr" | Div -> "div"
@@ -121,10 +121,20 @@ let rec print_function f =
       print_string "Calculator:\n";
       print_string (string_of_calculator c)
 
+(* Integers in calculator functions are 32 bit. A result or literal which is out
+of range becomes a real, as in PostScript. *)
+let int_or_float i =
+  if i >= Int64.of_int32 Int32.min_int && i <= Int64.of_int32 Int32.max_int
+    then Int (Int64.to_int32 i)
+    else Float (Int64.to_float i)
+
+let int_arithmetic op a b =
+  int_or_float (op (Int64.of_int32 a) (Int64.of_int32 b))
+
 (* Parsing Calculator Functions *)
 let keyword_of_string = function
   | "abs" -> Abs | "add" -> Add | "atan" -> Atan | "ceiling" -> Ceiling
-  | "cos" -> Cos | "cvr" -> Cvr | "div" -> Div | "exp" -> Exp
+  | "cos" -> Cos | "cvi" -> Cvi | "cvr" -> Cvr | "div" -> Div | "exp" -> Exp
   | "floor" -> Floor | "idiv" -> Idiv | "ln" -> Ln | "log" -> Log
   | "mod" -> Mod | "mul" -> Mul | "neg" -> Neg | "round" -> Round
   | "sin" -> Sin | "sqrt" -> Sqrt | "sub" -> Sub
@@ -133,47 +143,44 @@ let keyword_of_string = function
   | "ne" -> Ne | "not" -> Not | "or" -> Or | "xor" -> Xor
   | "copy" -> Copy | "exch" -> Exch | "pop" -> Pop
   | "dup" -> Dup | "index" -> Index | "roll" -> Roll
-  | s ->
-      Pdfe.log (Printf.sprintf "%s" ("Bad keyword " ^ s)); assert false
+  | s -> raise (Pdf.PDFError ("Type 4 function: unknown operator " ^ s))
+
+(* Blank out comments, which extend to the end of the line. *)
+let remove_comments s =
+  let in_comment = ref false in
+    String.map
+      (fun c ->
+         if c = '%' then set in_comment
+         else if c = '\n' || c = '\r' then clear in_comment;
+         if !in_comment then ' ' else c)
+      s
 
 let parse_calculator s =
-  let lexemes =
-    Pdfgenlex.lex (Pdfio.input_of_string s)
+  let error s = raise (Pdf.PDFError ("Type 4 function: " ^ s)) in
+  (* Read up to and including the closing brace, returning what follows it. *)
+  let rec block ops = function
+    | Pdfgenlex.LexName "}"::t -> rev ops, t
+    | Pdfgenlex.LexName "{"::t ->
+        begin match block [] t with
+        | l, Pdfgenlex.LexName "if"::t -> block (If l::ops) t
+        | l, Pdfgenlex.LexName "{"::t ->
+            begin match block [] t with
+            | l', Pdfgenlex.LexName "ifelse"::t -> block (IfElse (l, l')::ops) t
+            | _ -> error "expected ifelse"
+            end
+        | _ -> error "expected if or ifelse"
+        end
+    | Pdfgenlex.LexName "true"::t -> block (Bool true::ops) t
+    | Pdfgenlex.LexName "false"::t -> block (Bool false::ops) t
+    | Pdfgenlex.LexReal f::t -> block (Float f::ops) t
+    | Pdfgenlex.LexInt i::t -> block (int_or_float (Int64.of_int i)::ops) t
+    | Pdfgenlex.LexName x::t -> block (keyword_of_string x::ops) t
+    | [] -> error "missing }"
+    | _ -> error "bad lexeme"
   in
-    let rec strip_outer_braces = function
-      | Pdfgenlex.LexName ("{" | "}")::t ->
-          rev (strip_outer_braces (rev t))
-      | x -> x
-    and group_operators = function
-      | [] -> []
-      | Pdfgenlex.LexName "{"::t ->
-          let ops, rest = cleavewhile (neq (Pdfgenlex.LexName "}")) t in
-            ops::group_operators (tl rest)
-      | h::t -> [h]::group_operators t
-    and parse = function
-      | [] -> []
-      | l::l'::[Pdfgenlex.LexName "ifelse"]::t ->
-          IfElse (procss l, procss l')::parse t
-      | l::[Pdfgenlex.LexName "if"]::t -> If (procss l)::parse t
-      | [Pdfgenlex.LexName "true"]::t -> Bool true::parse t
-      | [Pdfgenlex.LexName "false"]::t -> Bool false::parse t
-      | [Pdfgenlex.LexReal f]::t ->
-          (* If the float is actually a whole number, convert to an Int. This
-          will be accepted as a float (where any number is ok) and as an int
-          (where an integer is required. Sometimes, buggy code has things
-          like 1.000000 where 1 is required. *)
-          (*(if f = floor f then Int (Int32.of_float f) else *)
-          Float f::parse t
-      | [Pdfgenlex.LexInt i]::t-> Int (i32ofi i)::parse t (* FIXME: range *)
-      | [Pdfgenlex.LexName x]::t -> keyword_of_string x::parse t
-      | h::_ -> (* Pdfe.log (Printf.sprintf ((Cgenlex.string_of_tokens h))); *) raise (Failure "Bad lexeme")
-    and procss lexemes =
-      try
-        parse (group_operators (strip_outer_braces lexemes))
-      with
-      _ -> raise (Pdf.PDFError "Cannot parse Type 4 function")
-    in
-      procss lexemes
+    match Pdfgenlex.lex_string (remove_comments s) with
+    | Pdfgenlex.LexName "{"::t -> fst (block [] t)
+    | _ -> error "missing {"
 
 (* Parsing functions *)
 let rec parse_function pdf f =
@@ -195,8 +202,9 @@ let rec parse_function pdf f =
               match Pdf.lookup_fail "no /Size (sampled fun)" pdf "/Size" f with
               | Pdf.Array ns ->
                   map
-                    (function
-                     | Pdf.Integer n -> n
+                    (fun n ->
+                     match Pdf.direct pdf n with
+                     | Pdf.Integer n when n > 0 -> n
                      | _ -> raise (Pdf.PDFError "bad /Size (sampled fun)"))
                     ns
               | _ -> raise (Pdf.PDFError "Bad /Size (sampled fun)")
@@ -225,7 +233,7 @@ let rec parse_function pdf f =
                   match
                     Pdf.lookup_fail "no /BitsPerSample" pdf "/BitsPerSample" f
                   with
-                  | Pdf.Integer i -> i
+                  | Pdf.Integer (1 | 2 | 4 | 8 | 12 | 16 | 24 | 32 as i) -> i
                   | _ -> raise (Pdf.PDFError "Bad /BitsPerSample")
                 in
                   let data =
@@ -235,8 +243,15 @@ let rec parse_function pdf f =
                     in let bitstream =
                       match f with
                       | Pdf.Stream {contents = _, Pdf.Got data} ->
+                          (* Calculate as floats, since this might overflow. *)
+                          let bits =
+                            fold_left ( *. ) (float bitspersample) (map float size)
+                            *. float (length decode / 2)
+                          in
+                            if bits > float (bytes_size data) *. 8. then
+                              raise (Pdf.PDFError "Not enough data (sampled fun)");
                           Pdfio.bitbytes_of_input (Pdfio.input_of_bytes data)
-                      | _ -> assert false
+                      | _ -> raise (Pdf.PDFError "Bad data (sampled fun)")
 
                     in
                       let data = Array.make samples 1l in
@@ -300,378 +315,225 @@ let rec parse_function pdf f =
 (* Inappropriate inputs have been given to a function. *)
 exception BadFunctionEvaluation of string
 
+(* If the interval is empty, the result is [ymin]. *)
 let interpolate x xmin xmax ymin ymax =
-  ymin +. ((x -. xmin) *. ((ymax -. ymin) /. (xmax -. xmin)))
+  if xmin = xmax then ymin else
+    ymin +. ((x -. xmin) *. ((ymax -. ymin) /. (xmax -. xmin)))
 
-(* Evaluate a sampled function. We support only linear interpolation and then
-only sensibly for one-dimensional functions. Although results will be
-produced for higher dimensions, the results will not be fully accurate. *)
+(* Samples are unsigned, but those of 32 bits are held in an int32. *)
+let float_of_sample x =
+  if x < 0l then i32tof x +. 4294967296. else i32tof x
+
+(* Evaluate a sampled function, by linear interpolation in each dimension. We do
+not support cubic spline interpolation (/Order 3), but use linear instead. *)
 let eval_function_sampled f s clamped_inputs =
-  (* 1. Encode the input values *)
-  (*i Printf.printf "eval_function_sampled: length of clamped_inputs %i input is
-   * %f\n" (length clamped_inputs) (hd clamped_inputs); i*)
   let range =
     match f.range with
     | None -> raise (BadFunctionEvaluation "No Range")
     | Some r -> r
   in
+    if
+      length s.size <> length clamped_inputs
+      || length s.encode <> 2 * length s.size
+      || length s.decode <> length range
+    then
+      raise (BadFunctionEvaluation "Sampled function: bad arity");
     let d, d' = split (pairs_of_list f.domain)
     in let e, e' = split (pairs_of_list s.encode)
-    in let dec, dec' = split (pairs_of_list s.decode)
-    in let r, r' = split (pairs_of_list range) in
+    in let dec, dec' = split (pairs_of_list s.decode) in
+      (* 1. Encode the input values, and clip to the size of the table *)
       let encoded_inputs =
-        map5 interpolate clamped_inputs d d' e e'
-      in
-      (* 2. Clip to the size of the table dimension *)
-      let clamped_encoded_inputs =
         map2
           (fun i s -> fmin (fmax i 0.) (float s -. 1.))
-          encoded_inputs
+          (map5 interpolate clamped_inputs d d' e e')
           s.size
       in
-        let read_table inputs =
-          let vals_to_read = length range / 2 in
-            let size = s.size in
-            if length size <> length inputs then
-              raise (BadFunctionEvaluation "Incompatible /Size with inputs");
-            let pos =
-              let multipliers =
-                let inputs' = if length inputs = 1 then [] else ilist 1 (length inputs - 1) in
-                1::
-                map
-                  (function x -> fold_left ( * ) 1 (take size x)) inputs'
-                  (* (ilist_fail_null 1 (length inputs - 1)) *)
-              in
-                (*i Printf.printf "%i inputs and %i multipliers" (length inputs)
-                (length multipliers); i*)
-                sum (map2 ( * ) inputs multipliers) * vals_to_read
-            in
-              Array.to_list (Array.sub s.samples pos vals_to_read)
+        (* 2. Sum the samples at the corners of the cell containing the input,
+        weighted by nearness. The first dimension varies fastest. *)
+        let n = length range / 2 in
+        let outputs = Array.make n 0. in
+        let rec add_corners pos stride weight = function
+          | [], _ | _, [] ->
+              for x = 0 to n - 1 do
+                outputs.(x) <-
+                  outputs.(x) +. weight *. float_of_sample s.samples.(pos + x)
+              done
+          | i::is, size::sizes ->
+              let low = floor i in
+              let frac = i -. low in
+              let pos = pos + toint low * stride in
+              let rest = (is, sizes) in
+                add_corners pos (stride * size) (weight *. (1. -. frac)) rest;
+                if frac > 0. then
+                  add_corners (pos + stride) (stride * size) (weight *. frac) rest
         in
-          (* 3. Read values from table. For now, just linear iterpolation. *)
-          let ceilings =
-            map (fun x -> toint (ceil x)) clamped_encoded_inputs
-          in let floors =
-            map (fun x -> toint (floor x)) clamped_encoded_inputs
-          in
-            let outputs = 
-              let ceiling_results = read_table ceilings
-              in let floor_results = read_table floors in
-                (*i Printf.printf "length of floors: %i, length of ceilings %i\n"
-                (List.length ceiling_results) (List.length floor_results); i*)
-                map2
-                  (fun x y ->
-                     Int32.to_float x /. 2. +. Int32.to_float y /. 2.)
-                  ceiling_results
-                  floor_results
-            in
-              (* 4. Decode output values *)
-              let outputs_decoded =
-                map5
-                  interpolate
-                  outputs
-                  (many 0. (length outputs))
-                  (many (2. ** float s.bps -. 1.) (length outputs))
-                  dec dec'
-              in
-                map3 (fun x r r' -> fmin (fmax x r) r') outputs_decoded r r'
+          add_corners 0 n 1. (encoded_inputs, s.size);
+          (* 3. Decode output values. They are clipped to the range later. *)
+          let top = 2. ** float s.bps -. 1. in
+            map3
+              (fun x dmin dmax -> interpolate x 0. top dmin dmax)
+              (Array.to_list outputs) dec dec'
 
 (* Evaluating Calculator Functions *)
+
+let calculator_error s =
+  raise (BadFunctionEvaluation ("Type 4 function: " ^ s))
+
+(* The result of a real operation. Division by zero, the square root of a
+negative number and so on are errors. *)
+let real f =
+  match classify_float f with
+  | FP_nan | FP_infinite -> calculator_error "undefined result"
+  | _ -> Float f
+
+(* Conversion by truncation. We must check the range explicitly, since the result
+of Int32.of_float is otherwise unspecified, and differs in JavaScript. *)
+let int32_of_real f =
+  if f > -2147483649. && f < 2147483648.
+    then Int32.of_float f
+    else calculator_error "integer out of range"
+
+let number = function
+  | Int i -> i32tof i
+  | Float f -> f
+  | _ -> calculator_error "type error"
+
+(* Some malformed functions have 1.0 where 1 is required, so we allow that. *)
+let integer = function
+  | Int i -> i
+  | Float f when f = floor f -> int32_of_real f
+  | _ -> calculator_error "type error"
+
+(* A count of items, which must be present on the stack. *)
+let count n stack =
+  let n = integer n in
+    if n < 0l then calculator_error "negative count";
+    if n > i32ofi (length stack) then calculator_error "stack underflow";
+    i32toi n
+
+(* Positive shifts are to the left. Int32 shifts of 32 or more are unspecified. *)
+let bitshift i shift =
+  if shift <= -32l || shift >= 32l then 0l
+  else if shift >= 0l then Int32.shift_left i (i32toi shift)
+  else Int32.shift_right_logical i (-(i32toi shift))
+
+(* Sine of an angle in degrees, exact at multiples of 90. *)
+let sin_degrees a =
+  match mod_float a 360. with
+  | 0. | 180. | -180. -> 0.
+  | 90. | -270. -> 1.
+  | 270. | -90. -> -1.
+  | a -> sin (rad_of_deg a)
+
+let cos_degrees a =
+  match mod_float a 360. with
+  | 0. -> 1.
+  | 180. | -180. -> -1.
+  | 90. | -90. | 270. | -270. -> 0.
+  | a -> cos (rad_of_deg a)
+
+(* Halves round up, even when negative. *)
+let round_half_up f =
+  let low = floor f in
+    if f -. low >= 0.5 then low +. 1. else low
+
+(* Integers and reals may be compared. An int32 is exact as a float. *)
+let equal a b =
+  match a, b with
+  | Bool a, Bool b -> a = b
+  | Bool _, _ | _, Bool _ -> false
+  | _ -> number a = number b
+
+(* Prevents a malicious function from using 'copy' to exhaust memory. The standard
+requires only 100. *)
+let max_stack = 1000
+
+(* Apply an operator to the stack, whose top is the head of the list. So, in the
+patterns below, the second operand comes first. *)
+let rec eval_operator stack op =
+  match op, stack with
+  | (Bool _ | Float _ | Int _), _ -> op::stack
+  | If l, Bool b::r -> if b then fold_left eval_operator r l else r
+  | IfElse (l, l'), Bool b::r -> fold_left eval_operator r (if b then l else l')
+  (* Arithmetic *)
+  | Add, Int b::Int a::r -> int_arithmetic Int64.add a b::r
+  | Add, b::a::r -> real (number a +. number b)::r
+  | Sub, Int b::Int a::r -> int_arithmetic Int64.sub a b::r
+  | Sub, b::a::r -> real (number a -. number b)::r
+  | Mul, Int b::Int a::r -> int_arithmetic Int64.mul a b::r
+  | Mul, b::a::r -> real (number a *. number b)::r
+  | Div, b::a::r -> real (number a /. number b)::r
+  | (Idiv | Mod), b::a::r ->
+      let a = integer a and b = integer b in
+        if b = 0l then calculator_error "division by zero";
+        int_arithmetic (if op = Idiv then Int64.div else Int64.rem) a b::r
+  | Abs, Int a::r -> int_or_float (Int64.abs (Int64.of_int32 a))::r
+  | Abs, a::r -> Float (fabs (number a))::r
+  | Neg, Int a::r -> int_or_float (Int64.neg (Int64.of_int32 a))::r
+  | Neg, a::r -> Float (-.(number a))::r
+  | (Ceiling | Floor | Round | Truncate | Cvi), Int _::_ -> stack
+  | Ceiling, a::r -> Float (ceil (number a))::r
+  | Floor, a::r -> Float (floor (number a))::r
+  | Round, a::r -> Float (round_half_up (number a))::r
+  | Truncate, a::r -> Float (Float.trunc (number a))::r
+  | Cvi, a::r -> Int (int32_of_real (number a))::r
+  | Cvr, a::r -> Float (number a)::r
+  | Sqrt, a::r -> real (sqrt (number a))::r
+  | Sin, a::r -> Float (sin_degrees (number a))::r
+  | Cos, a::r -> Float (cos_degrees (number a))::r
+  | Atan, den::num::r ->
+      let num = number num and den = number den in
+        if num = 0. && den = 0. then calculator_error "undefined result";
+        let angle = deg_of_rad (atan2 num den) in
+          Float (if angle < 0. then angle +. 360. else angle)::r
+  | Exp, exponent::base::r -> real (number base ** number exponent)::r
+  | Ln, a::r -> real (log (number a))::r
+  | Log, a::r -> real (log10 (number a))::r
+  (* Comparison *)
+  | Eq, b::a::r -> Bool (equal a b)::r
+  | Ne, b::a::r -> Bool (not (equal a b))::r
+  | Gt, b::a::r -> Bool (number a > number b)::r
+  | Ge, b::a::r -> Bool (number a >= number b)::r
+  | Lt, b::a::r -> Bool (number a < number b)::r
+  | Le, b::a::r -> Bool (number a <= number b)::r
+  (* Boolean and bitwise *)
+  | And, Bool b::Bool a::r -> Bool (a && b)::r
+  | And, b::a::r -> Int (Int32.logand (integer a) (integer b))::r
+  | Or, Bool b::Bool a::r -> Bool (a || b)::r
+  | Or, b::a::r -> Int (Int32.logor (integer a) (integer b))::r
+  | Xor, Bool b::Bool a::r -> Bool (a <> b)::r
+  | Xor, b::a::r -> Int (Int32.logxor (integer a) (integer b))::r
+  | Not, Bool a::r -> Bool (not a)::r
+  | Not, a::r -> Int (Int32.lognot (integer a))::r
+  | Bitshift, shift::a::r -> Int (bitshift (integer a) (integer shift))::r
+  (* Stack *)
+  | Pop, _::r -> r
+  | Exch, b::a::r -> a::b::r
+  | Dup, a::_ -> a::stack
+  | Copy, n::r ->
+      let n = count n r in
+        if n + length r > max_stack then calculator_error "stack overflow";
+        take r n @ r
+  | Index, n::r ->
+      begin match drop r (count n r) with
+      | a::_ -> a::r
+      | [] -> calculator_error "stack underflow"
+      end
+  | Roll, j::n::r ->
+      let n = count n r in
+      let j = integer j in
+        if n = 0 then r else
+          (* Reduce first, so that j fits in an int, whatever its size. *)
+          let j = (i32toi (Int32.rem j (i32ofi n)) + n) mod n in
+          let items, rest = cleave r n in
+          let top, others = cleave items j in
+            others @ top @ rest
+  | (If _ | IfElse _), _::_ -> calculator_error "type error"
+  | _ -> calculator_error "stack underflow"
+
 let eval_function_calculator clamped_inputs ops =
-  let s =
-    ref (map (fun i -> Float i) (rev clamped_inputs))
-  in let typecheck () =
-    raise (BadFunctionEvaluation "Type error")
-  in
-    let rec getfloat () =
-      match !s with
-      | Int i::r -> s := r; i32tof i
-      | Float f::r -> s := r; f
-      | _ -> typecheck ()
-    and getint () =
-      match !s with
-      | Int i::r -> s := r; i
-      | _ -> typecheck ()
-    and getfloats () =
-      let x = getfloat () in x, getfloat ()
-    and getints () =
-      let x = getint () in x, getint ()
-    in
-      let rec eval k =
-      (* flprint (string_of_calculator !s);
-      Printf.printf "Now op %s\n\n" (string_of_calculator [k]); *)
-      match k with
-      | If l ->
-          begin match !s with
-          | Bool b::r -> s := r; if b then iter eval l
-          | _ -> typecheck ()
-          end
-      | IfElse (l, l') ->
-          begin match !s with
-          | Bool b::r -> s := r; iter eval (if b then l else l')
-          | _ -> typecheck ()
-          end
-      | (Bool _ | Float _ | Int _) as immediate ->
-          s =| immediate
-      | Abs ->
-          begin match !s with
-          | Float f::r -> s := Float (fabs f)::r
-          | Int i::r ->
-              let out =
-                if i = Int32.min_int
-                  then (Float (i32tof Int32.max_int))
-                  else (Int (Int32.abs i))
-              in
-                s := out::r
-          | _ -> typecheck ()
-          end
-      | Add ->
-          begin match !s with
-          | Int i::Int i'::r ->
-              s := Int (i32add i i')::r (*r FIXME: Overflow to float *)
-          | Int i::Float f::r
-          | Float f::Int i::r ->
-              s := Float (i32tof i +. f)::r
-          | Float f::Float f'::r ->
-              s := Float (f +. f')::r
-          | _ -> typecheck ()
-          end
-      | Atan ->
-          let num, den = getfloats () in
-            let result = atan2 num den in
-              s := Float result::tl (tl !s)
-      | Ceiling ->
-          begin match !s with
-          | Float f::r -> s := Float (ceil f)::r
-          | Int _::_ -> ()
-          | _ -> typecheck ()
-          end
-      | Cos ->
-          let f = getfloat () in
-            s := Float (cos (rad_of_deg f))::!s
-      | Cvi ->
-          begin match !s with
-          | Int _::r -> ()
-          | Float f::r -> s := Int (Int32.of_float (floor f))::r
-          | _ -> typecheck ()
-          end
-      | Cvr ->
-          begin match !s with
-          | Int i::r -> s := Float (i32tof i)::r
-          | Float f::r -> ()
-          | _ -> typecheck ()
-          end
-      | Div ->
-          let n, n' = getfloats () in
-            s := Float (n /. n')::!s
-      | Exp ->
-          let bse, exponent = getfloats () in
-            s := Float (bse ** exponent)::!s
-      | Floor ->
-          begin match !s with
-          | Int i::r -> ()
-          | Float f::r -> s := Int (Int32.of_float (floor f))::r
-          | _ -> typecheck ()
-          end
-      | Idiv ->
-          let i, i' = getints () in
-            s := Int (i32div i i')::!s
-      | Ln ->
-          let f = getfloat () in
-            s := Float (log f)::!s
-      | Log ->
-          let f = getfloat () in
-            s := Float (log10 f)::!s
-      | Mod ->
-          let i, i' = getints () in
-            s := Int (Int32.rem i i')::!s
-      | Mul ->
-          begin match !s with
-          | Int i::Int i'::r ->
-              s := Int (i32mul i i')::r (*r FIXME: Overflow to float *)
-          | Int i::Float f::r
-          | Float f::Int i::r ->
-              s := Float (i32tof i *. f)::r
-          | Float f::Float f'::r ->
-              s := Float (f *. f')::r
-          | _ -> typecheck ()
-          end
-      | Neg ->
-          begin match !s with
-          | Float f::r -> s := Float (-.f)::r
-          | Int i::r ->
-              let out =
-                if i = Int32.min_int
-                  then (Float (i32tof Int32.max_int))
-                  else (Int (Int32.neg i))
-              in
-                s := out::r
-          | _ -> typecheck ()
-          end
-      | Round ->
-          begin match !s with
-          | Int _::_ -> ()
-          | Float f::r -> s := Int (Int32.of_float (round f))::r
-          | _ -> typecheck ()
-          end
-      | Sin ->
-          let f = getfloat () in
-            s := Float (sin (rad_of_deg f))::!s
-      | Sqrt ->
-          let f = getfloat () in
-            s := Float (sqrt f)::!s
-      | Sub ->
-          begin match !s with
-          | Int i::Int i'::r ->
-              s := Int (i32sub i' i)::r (*r \FIXME{Overflow to float} *)
-          | Int i::Float f::r ->
-              s := Float (f -. i32tof i)::r
-          | Float f::Int i::r ->
-              s := Float (i32tof i -. f)::r
-          | Float f::Float f'::r ->
-              s := Float (f' -. f)::r
-          | _ -> typecheck ()
-          end
-      | Truncate ->
-          begin match !s with
-          | Int _::_ -> ()
-          | Float f::r -> s := Int (i32ofi (toint f))::r
-          | _ -> typecheck ()
-          end
-      | And ->
-          begin match !s with
-          | Int i::Int i'::r ->
-              s := Int (Int32.logand i i')::r
-          | Bool b::Bool b'::r ->
-              s := Bool (b && b')::r
-          | _ -> typecheck ()
-          end
-      | Bitshift ->
-          let i = getint () in
-            let shift = i32toi (getint ()) in
-              let r =
-                if i < 0l
-                  then Int32.shift_left i shift
-                  else Int32.shift_right_logical i (abs shift)
-              in
-                s := Int r::!s
-      | Eq ->
-          begin match !s with
-          | a::b::r -> s := Bool (a = b)::r
-          | _ -> typecheck ()
-          end
-      | Ge ->
-          begin match !s with
-          | a::b::r -> s := Bool (a >= b)::r
-          | _ -> typecheck ()
-          end
-      | Gt -> 
-          begin match !s with
-          | a::b::r -> s := Bool (a > b)::r
-          | _ -> typecheck ()
-          end
-      | Le ->
-          begin match !s with
-          | a::b::r -> s := Bool (a <= b)::r
-          | _ -> typecheck ()
-          end
-      | Lt ->
-          begin match !s with
-          | a::b::r -> s := Bool (a < b)::r
-          | _ -> typecheck ()
-          end
-      | Ne ->
-          begin match !s with
-          | a::b::r -> s := Bool (a <> b)::r
-          | _ -> typecheck ()
-          end
-      | Not ->
-          begin match !s with
-          | Int i::r ->
-              s := Int (Int32.lognot i)::r
-          | Bool b::Bool b'::r ->
-              s := Bool (not b)::r
-          | _ -> typecheck ()
-          end
-      | Or ->
-          begin match !s with
-          | Int i::Int i'::r ->
-              s := Int (Int32.logor i i')::r
-          | Bool b::Bool b'::r ->
-              s := Bool (b || b')::r
-          | _ -> typecheck ()
-          end
-      | Xor ->
-          begin match !s with
-          | Int i::Int i'::r ->
-              s := Int (Int32.logxor i i')::r
-          | Bool b::Bool b'::r ->
-              s := Bool (b |&| b')::r
-          | _ -> typecheck ()
-          end
-      | Copy ->
-          begin match !s with
-          | Int i::r when i >= 0l ->
-              s := take r (i32toi i) @ r
-          | _ -> typecheck ()
-          end
-      | Exch ->
-          begin match !s with
-          | a::b::r -> s := b::a::r
-          | _ -> typecheck ()
-          end
-      | Pop ->
-          begin match !s with
-          | a::r -> s := r
-          | _ -> typecheck ()
-          end
-      | Dup ->
-          begin match !s with
-          | a::r -> s := a::a::r
-          | _ -> typecheck ()
-          end
-      | Index ->
-          begin match !s with
-          | Int i::r when i >= 0l ->
-              let v = select (i32toi i + 1) r in
-                s := v::r
-          | _ -> typecheck ()
-          end
-      | Roll ->
-          let rec rotate j l =
-            if j = 0 then l else
-            match l with
-            | [] -> []
-            | h::t -> rotate (j - 1) (t @ [h])
-          and rotate_o j l =
-            if j = 0 then l else
-              match rev l with
-              | [] -> []
-              | h::t -> rotate (j - 1) ([h] @ rev t)
-          in
-            begin match !s with
-            | Int j::Int n::r when n >= 1l ->
-                let j = i32toi j in let n = i32toi n in
-                  let vals, rest = cleave r n in
-                    let newvals =
-                      if j > 0
-                        then rotate j vals
-                        else rotate_o (-j) vals
-                    in
-                    s := newvals @ rest
-            | _ -> typecheck ()
-            end
-  in
-    try
-      iter eval ops;
-      rev_map
-        (function
-         | Float x -> x
-         | Int i -> Int32.to_float i (* Added as a FIX, but we should look at this again...*)
-         | _ -> raise (BadFunctionEvaluation "Type 4-a"))
-        !s
-    with
-      e -> flprint (Printexc.to_string e); raise (BadFunctionEvaluation "Type 4-b")
+  let stack = rev_map (fun i -> Float i) clamped_inputs in
+    rev_map number (fold_left eval_operator stack ops)
 
 (* Evaluating functions *)
 
@@ -695,52 +557,27 @@ let rec eval_function f inputs =
         | Sampled s ->
             eval_function_sampled f s clamped_inputs 
         | Interpolation f ->
-            let interp n c0 c1 i =
-              try
-                map2
-                  (fun c0 c1 -> c0 +. i ** n *. (c1 -. c0)) c0 c1
-              with
-                Invalid_argument _ ->
-                  raise (BadFunctionEvaluation "Interpolation")
-            in
-              flatten (map (interp f.n f.c0 f.c1) clamped_inputs)
+            begin match clamped_inputs with
+            | [i] when length f.c0 = length f.c1 ->
+                map2 (fun c0 c1 -> c0 +. i ** f.n *. (c1 -. c0)) f.c0 f.c1
+            | _ -> raise (BadFunctionEvaluation "Interpolation")
+            end
         | Stitching s ->
-            (* iPrintf.printf "First input to function: %f\n" (hd
-             * clamped_inputs); *)
             match clamped_inputs, f.domain with
             | [i], [d0; d1] ->
-                let points = [d0] @ s.bounds @ [d1] in
-                  (*i flprint "points: ";
-                  iter (Printf.printf "%f ") points;
-                  flprint "\n";
-                  flprint "s.stitch_encode: ";
-                  iter (Printf.printf "%f ") s.stitch_encode;
-                  flprint "\n"; i*)
-                  let rec extract_subfunction points funs n =
-                    match points, funs with
-                    | p::p'::_, f::_ when i >= p && i < p' -> p, p', f, n
-                    | p::p'::_, f::_ when i = p' -> p, p', f, n
-                    | _::ps, _::fs -> extract_subfunction ps fs (n + 1)
-                    | _ ->
-                        raise (BadFunctionEvaluation "stitching: funs")
+                (* Each interval includes its lower bound but not its upper, save
+                for the last, which includes both. *)
+                let rec find low functions bounds encode =
+                  match functions, bounds, encode with
+                  | [f], _, e0::e1::_ -> f, low, d1, e0, e1
+                  | f::_, b::_, e0::e1::_ when i < b -> f, low, b, e0, e1
+                  | _::fs, b::bs, _::_::es -> find b fs bs es
+                  | _ -> raise (BadFunctionEvaluation "stitching: functions")
+                in
+                  let f, low, high, e0, e1 =
+                    find d0 s.functions s.bounds s.stitch_encode
                   in
-                    let d0', d1', f, n = extract_subfunction points s.functions 0 in
-                     (*i Printf.printf "d0 = %f, d1 = %f, n = %i\n" d0' d1' n;
-                      * i*)
-                     let encode =
-                       try
-                         let a, b, c, d =
-                           select (n + 1) points, select (n + 2) points,
-                           select (n * 2 + 1) s.stitch_encode, select (n * 2 + 2) s.stitch_encode
-                         in
-                           (* Printf.printf "a = %f, b %f, c = %f, d = %f\n" a b
-                            * c d; *)
-                           fun x -> interpolate x a b c d
-                       with
-                         Invalid_argument _ (*"select"*) ->
-                           raise (BadFunctionEvaluation "stitching: encode/domain")
-                     in
-                       eval_function f [encode i]
+                    eval_function f [interpolate i low high e0 e1]
             | _ -> raise (BadFunctionEvaluation "stitching: Bad arity")
       in
         let outputs = 
@@ -751,17 +588,6 @@ let rec eval_function f inputs =
           (* iter (Printf.printf "%f ") outputs;
           flprint "\n"; *)
           outputs
-
-(*i let eval_function f vals =
-  Printf.printf "eval_function\n";
-  iter (Printf.printf "%f ") vals;
-  flprint "\n";
-  print_function f;
-  flprint "\n";
-  let vals = eval_function f vals in
-    iter (Printf.printf "%f ") vals;
-    flprint "\n";
-    vals i*)
 
 let funtype_of_function f =
   match f.func with
@@ -790,8 +616,29 @@ and extra_entries_of_function pdf f =
   match f.func with
   | Interpolation i -> entries_of_interpolation i
   | Stitching s -> entries_of_stitching pdf s
-  | Sampled s -> []
-  | Calculator c -> []
+  | Sampled s ->
+      ["/Size", Pdf.Array (map (fun x -> Pdf.Integer x) s.size);
+       "/BitsPerSample", Pdf.Integer s.bps;
+       "/Order", Pdf.Integer s.order;
+       "/Encode", Pdf.Array (map mkreal s.encode);
+       "/Decode", Pdf.Array (map mkreal s.decode)]
+  | Calculator _ -> []
+
+(* Sampled and calculator functions are streams. *)
+and data_of_function f =
+  match f.func with
+  | Interpolation _ | Stitching _ -> None
+  | Calculator c -> Some (bytes_of_string (string_of_calculator c))
+  | Sampled s ->
+      let b = Pdfio.make_write_bitstream () in
+        Array.iter
+          (fun sample ->
+             for bit = s.bps - 1 downto 0 do
+               Pdfio.putbit b
+                 (i32toi (Int32.logand (Int32.shift_right_logical sample bit) 1l))
+             done)
+          s.samples;
+        Some (Pdfio.bytes_of_write_bitstream b)
 
 and pdfobject_of_function pdf f =
   let domain =
@@ -801,6 +648,12 @@ and pdfobject_of_function pdf f =
     | None -> []
     | Some fs -> ["/Range", Pdf.Array (map (function x -> Pdf.Real x) fs)]
   in
-    Pdf.Dictionary
-      (["/FunctionType", Pdf.Integer (funtype_of_function f); "/Domain", domain]
-      @ range @ extra_entries_of_function pdf f)
+    let entries =
+      ["/FunctionType", Pdf.Integer (funtype_of_function f); "/Domain", domain]
+      @ range @ extra_entries_of_function pdf f
+    in
+      match data_of_function f with
+      | None -> Pdf.Dictionary entries
+      | Some data ->
+          let length = ("/Length", Pdf.Integer (bytes_size data)) in
+            Pdf.Stream {contents = (Pdf.Dictionary (length::entries), Pdf.Got data)}

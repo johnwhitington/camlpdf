@@ -25,6 +25,7 @@
 - Refuse to read the revision before the original of a linearized file
 - Count an update with several cross-reference sections as one revision
 - Pdfcrypt.recrypt_pdf now reports when there is no saved encryption
+- Pdffun: new, fuller, implementation
 - Pdftree: number trees now have integer keys, and their own build_number_tree
 
 ## 2.9.4 (December 2026)

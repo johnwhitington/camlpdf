@@ -85,7 +85,8 @@ exception BadFunctionEvaluation of string
 (** Evaluate a function given a list of inputs. *)
 val eval_function : t -> float list -> float list
 
-(** Flatten a function to its PDF representation *)
+(** Flatten a function to its PDF representation. Sampled and calculator functions
+are streams, so must be added to the document as indirect objects. *)
 val pdfobject_of_function : Pdf.t -> t -> Pdf.pdfobject
 
 (** Print a function to Standard Output. For debug only. *)
