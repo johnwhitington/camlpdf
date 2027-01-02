@@ -1511,6 +1511,10 @@ let recrypt_pdf_owner pdf owner_pw =
       | _ -> raise (Pdf.PDFError "recrypt_pdf_owner: bad encryption")
 
 let recrypt_pdf ?(renumber=true) pdf pw =
+  (* Report this here, since the handler below would misreport it as a bad
+  password. *)
+  if pdf.Pdf.saved_encryption = None then
+    raise (Pdf.PDFError "recrypt_pdf: no saved encryption");
   let pdf =
     if renumber then Pdf.renumber (Pdf.changes pdf) pdf else pdf
   in

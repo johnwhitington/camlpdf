@@ -606,7 +606,10 @@ let lookup_direct pdf key dict =
   | Dictionary d | Stream {contents = (Dictionary d, _)} ->
       begin match lookup_string_compare key d with
       | None | Some Null -> None
-      | Some o -> Some (direct pdf o)
+      | Some o ->
+          (* An entry whose value is null, including by an indirect reference
+             to a null or nonexistent object, is as if absent. *)
+          match direct pdf o with Null -> None | o' -> Some o'
       end
   | _ -> None
 

@@ -10,7 +10,9 @@ absent, is assumed to be the empty string, and optional owner password.
 [?revision] chooses which revision of an incrementally updated file to read.
 Revisions are counted back from the latest: 1 is the latest (the default), 2
 the one before it, and so on, up to the number given by [revisions], which is
-the original document. A revision which is not in the file raises
+the original document. A revision is one incremental update, ending with its
+%%EOF, however many cross-reference sections it has, and the two sections of a
+linearized file are one revision, the original. A revision which is not in the file raises
 [Pdf.PDFError]. So does an earlier revision than the latest which is
 malformed, since only the latest revision of a malformed file can be
 reconstructed. A document read with a revision other than 1 cannot be written

@@ -23,6 +23,11 @@
 - All PNG predictors (None, Sub, Up, Average, Paeth, Optimum) can now be
   encoded
 - Merging is much faster when a file is included many times
+- Fix reading of hybrid files whose /XRefStm lists absent object streams
+- Pdf.lookup_direct now returns None for an indirect reference to null
+- Refuse to read the revision before the original of a linearized file
+- Count an update with several cross-reference sections as one revision
+- Pdfcrypt.recrypt_pdf now reports when there is no saved encryption
 
 ## 2.9.4 (December 2026)
 

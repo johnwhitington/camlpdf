@@ -185,7 +185,9 @@ val lookup_exception : exn -> t -> string -> pdfobject -> pdfobject
 val page_count : t -> int
 
 (** [lookup_direct doc key dict] looks up the key, resolving indirections at
-    source and destination, returning an option type. *) 
+    source and destination, returning an option type. An entry whose value is
+    null, directly or by an indirect reference to a null or nonexistent object,
+    gives [None], as if absent. *)
 val lookup_direct : t -> string -> pdfobject -> pdfobject option
 
 (** [lookup_immediate key dict] looks up the key returning the value, without

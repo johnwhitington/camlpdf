@@ -1665,6 +1665,10 @@ let read_xref_stream i add =
                   let f2 = field (pos + w1) w2 and f3 = field (pos + w1 + w2) w3 in
                     (* If the type field is absent, the type is 1. *)
                     match if w1 = 0 then 1 else field pos w1 with
+                    (* Offset 0 is the header, so no object can be there.
+                       Consider such an entry free, as for an xref table
+                       (malformed file workaround). *)
+                    | 1 when f2 = 0 -> frees =| objnumber
                     | 1 -> if live then (add objnumber (XRefPlain (f2, f3)); incr added)
                     | 2 -> if live then (add objnumber (XRefStream (f2, f3)); incr added)
                     | 0 -> frees =| objnumber
@@ -1699,6 +1703,28 @@ exception Revisions of int
 
 exception BadRevision
 
+(* Is there a %%EOF in the input from position [a] up to (not including)
+position [b]? The search goes forward from [a], so it is quick when there is
+one soon after, as there is at the end of an incremental update. The position
+of the input is preserved. *)
+let eof_between i a b =
+  let pos = i.pos_in () in
+  i.seek_in a;
+  let pattern = "%%EOF" in
+  (* [matched] characters of the pattern have just been read. *)
+  let rec scan matched =
+    if matched = String.length pattern then true else
+    if i.pos_in () >= b then false else
+      match i.input_char () with
+      | None -> false
+      | Some c when c = pattern.[matched] -> scan (matched + 1)
+      | Some '%' -> scan (if matched = 2 then 2 else 1) (* e.g %%%EOF *)
+      | Some _ -> scan 0
+  in
+    let r = scan 0 in
+      i.seek_in pos;
+      r
+
 let sanitize_trailerdict l trailerdict =
   add "/Size" (Pdf.Integer l)
     (* /Length comes from a cross-reference stream dictionary. Filtered rather
@@ -1722,7 +1748,8 @@ memory. Revisions are counted back from the end of the file: 1 = the latest
 revision (the default), 2 = the one before it, and so on, up to the number of
 revisions, which is the original document. Cross-reference sections are found
 in that order, by following /Prev from the end of the file. The two sections
-of an originally linearized file count as one revision. If revision = -1, the
+of an originally linearized file count as one revision, as do two sections
+written in one incremental update (with no %%EOF between). If revision = -1, the
 file is not read, but instead the exception Revisions x is raised, giving the
 number of revisions. *)
 let read_pdf ?revision user_pw owner_pw opt i =
@@ -1798,13 +1825,16 @@ let read_pdf ?revision user_pw owner_pw opt i =
       (* The positions of the sections read so far, so that a /Prev chain which
       loops back on itself is detected rather than followed forever. *)
       let visited = null_hash () in
+      (* Whether the section about to be read is part of the same incremental
+      update as the one before, and so of the same revision. *)
+      let same_update = ref false in
       while not !got_all_xref_sections do
         if !read_debug then Pdfe.log (Printf.sprintf "Reading xref section at %i\n" !xref);
         if Hashtbl.mem visited !xref then
           raise (Pdf.PDFError (Pdf.input_pdferror i "Cyclic /Prev in cross-reference sections"));
         Hashtbl.add visited !xref ();
         i.seek_in !xref;
-        incr current_revision;
+        if not !same_update then incr current_revision;
         (* Free entries in this section, to be noted as deleted once the whole
         section, including any /XRefStm, has been read. *)
         let section_frees = ref [] in
@@ -1866,7 +1896,9 @@ let read_pdf ?revision user_pw owner_pw opt i =
               (Pdf.string_of_pdf (Pdf.Dictionary trailerdict_current)));*)
             begin match revision, lookup "/Root" trailerdict_current with
             | Some r, Some _ when r = !current_revision ->
-                trailerdict := trailerdict_current;
+                (* The first, if a revision has more than one section: the
+                latest trailer of the update. *)
+                if not !trailerdict_read then trailerdict := trailerdict_current;
                 set trailerdict_read
             | None, Some _ ->
                 if not !trailerdict_read then trailerdict := trailerdict_current;
@@ -1899,16 +1931,30 @@ let read_pdf ?revision user_pw owner_pw opt i =
             match lookup "/Prev" trailerdict_current with
             | None -> set got_all_xref_sections
             | Some (Pdf.Integer n) ->
-                revisions := !revisions + 1;
+                (* An incremental update ends with %%EOF. A section earlier in
+                the file, with no %%EOF between it and this one, was written in
+                the same update. (Some writers add two sections in an update
+                of a hybrid file: the second empty but for an /XRefStm.) The
+                sections of a linearized file, whose /Prev points forward, are
+                dealt with below. *)
+                same_update := n < !xref && not (eof_between i n !xref);
+                if not !same_update then revisions := !revisions + 1;
                 xref := n
             | _ ->
                 raise (Pdf.PDFError (Pdf.input_pdferror i "Malformed trailer"))
           end;
       done;
+      (* The two sections of an originally linearized file are the oldest two,
+      and count as one revision, the original. So the oldest section alone is
+      not a revision. It has only some of the objects: usually not the
+      catalog, for instance. A file with a /Linearized dictionary but only one
+      section is counted as unlinearized. *)
+      let linearized_pair = was_linearized && !revisions >= 2 in
       (* If no trailerdict was read at all, this is a bad revision on a linearized file. *)
       begin match revision with
       | Some n when n > 1 ->
-          if not !trailerdict_read then raise (Pdf.PDFError "Requested revision does not exist."); (* Do not alter this string. *)
+          if not !trailerdict_read || (linearized_pair && n >= !revisions) then
+            raise (Pdf.PDFError "Requested revision does not exist."); (* Do not alter this string. *)
       | _ -> ()
       end;
       if revision = Some (-1) then
@@ -1919,7 +1965,7 @@ let read_pdf ?revision user_pw owner_pw opt i =
         linearized part counting for two). Thus, one can never accidently read
         half the original linearized file. *)
         let real_revisions =
-          if was_linearized then !revisions - 1 else !revisions
+          if linearized_pair then !revisions - 1 else !revisions
         in
           raise (Revisions real_revisions)
       else
@@ -1981,9 +2027,17 @@ let read_pdf ?revision user_pw owner_pw opt i =
            let nstream = ref 0 in
              xrefs_table_iter (fun _ v -> match v with XRefStream _ -> incr nstream | _ -> ()) xrefs;
              object_stream_ids := Hashtbl.create (max 16 !nstream);
+           (* An object in an object stream which is not itself in the xref
+              table can never be read, so it is left out, and references to
+              it are null (malformed file workaround). *)
+           let stream_present s =
+             match xrefs_table_find xrefs s with Some (XRefPlain _) -> true | _ -> false
+           in
            let streamones () =
              let l = ref [] in
-               xrefs_table_iter (fun k v -> match v with XRefStream (s, i) -> l =| (k, s, i) | _ -> ()) xrefs;
+               xrefs_table_iter
+                 (fun k v -> match v with XRefStream (s, i) when stream_present s -> l =| (k, s, i) | _ -> ())
+                 xrefs;
                !l
            in
              (*Printf.printf
@@ -2060,13 +2114,13 @@ let read_pdf ?revision user_pw owner_pw opt i =
                           xrefs_table_iter
                             (fun n x ->
                                match x with
-                               | XRefStream (s, i) ->
+                               | XRefStream (s, i) when stream_present s ->
                                    Hashtbl.add !object_stream_ids n s;
                                    Hashtbl.replace themap s
                                      (i :: (match Hashtbl.find_opt themap s with Some l -> l | None -> []));
                                    add n (Pdf.ToParseFromObjectStream (themap, s, i, readstream));
                                    incr count
-                               | XRefPlain _ -> ())
+                               | _ -> ())
                             xrefs;
                           !count)
          in
