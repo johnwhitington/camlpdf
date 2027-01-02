@@ -33,7 +33,7 @@ type subtype =
   | Caret
   | Stamp
   | Ink
-  | Popup of t
+  | Popup of t option
   | FileAttachment
   | Sound
   | Movie
@@ -70,8 +70,8 @@ let rec read_annotation pdf annot =
         | Pdf.Dictionary d ->
             begin match lookup "/Parent" d with
             | Some (Pdf.Indirect i) ->
-                Popup (read_annotation pdf (Pdf.Indirect i))
-            | _ -> Unknown ""
+                Popup (Some (read_annotation pdf (Pdf.Indirect i)))
+            | _ -> Popup None 
             end
         | _ -> raise (Pdf.PDFError "read_annotation failed")
         end
@@ -97,6 +97,8 @@ let rec read_annotation pdf annot =
     | Some (Pdf.Name "/TrapNet") -> TrapNet
     | Some (Pdf.Name "/Watermark") -> Watermark
     | Some (Pdf.Name "/3D") -> ThreeDee
+    | Some (Pdf.Name "/Redact") -> Redact
+    | Some (Pdf.Name "/Projection") -> Projection
     | Some (Pdf.Name n) -> Unknown n
     | _ -> Unknown ""
   in let annot_contents =

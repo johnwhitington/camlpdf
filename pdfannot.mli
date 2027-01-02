@@ -28,7 +28,7 @@ type subtype =
   | Caret
   | Stamp
   | Ink
-  | Popup of t
+  | Popup of t option
   | FileAttachment
   | Sound
   | Movie
