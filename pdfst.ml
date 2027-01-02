@@ -226,23 +226,24 @@ let trim_structure_tree ?info pdf range =
            structure element (for an annotation or XObject's /StructParent) or
            an array of them (for a page's /StructParents). *)
         let live = function Pdf.Indirect i -> Pdf.lookup_obj pdf i <> Pdf.Null | _ -> false in
-        let trim_tree key isnum filter =
+        let trim_tree key read build filter =
           match Pdf.lookup_chain pdf pdf.Pdf.trailerdict ["/Root"; "/StructTreeRoot"; key] with
           | None -> ()
           | Some t ->
-              let entries = (if isnum then Pdftree.read_number_tree else Pdftree.read_name_tree) pdf t in
+              let entries = read pdf t in
               let entries' = filter entries in
                 if length entries' < length entries then
-                  Pdf.replace_chain pdf ["/Root"; "/StructTreeRoot"; key] (Pdftree.build_name_tree isnum pdf entries')
+                  Pdf.replace_chain pdf ["/Root"; "/StructTreeRoot"; key] (build pdf entries')
         in
-          trim_tree "/ParentTree" true
+          trim_tree "/ParentTree" Pdftree.read_number_tree Pdftree.build_number_tree
             (keep
               (fun (_, v) ->
                  match Pdf.direct pdf v with
                  | Pdf.Array elts -> List.exists live elts
                  | Pdf.Null -> false
                  | _ -> true));
-          trim_tree "/IDTree" false (keep (fun (_, v) -> Pdf.direct pdf v <> Pdf.Null))
+          trim_tree "/IDTree" Pdftree.read_name_tree Pdftree.build_name_tree
+            (keep (fun (_, v) -> Pdf.direct pdf v <> Pdf.Null))
 
 (* Merge structure hierarchy / tagged PDF. Asterisked items will require
    further work when we find good examples.
@@ -258,7 +259,7 @@ let trim_structure_tree ?info pdf range =
 /K                      structure tree  merge trees *)
 
 let print_parent_tree = 
-  iter (fun (a, b) -> Printf.printf "%s -> %s\n" a (Pdfwrite.string_of_pdf b))
+  iter (fun (a, b) -> Printf.printf "%i -> %s\n" a (Pdfwrite.string_of_pdf b))
 
 let renumber_parent_trees pdfs =
   if length pdfs = 1 then () else
@@ -276,7 +277,7 @@ let renumber_parent_trees pdfs =
   let rs = Hashtbl.create 256 in
   iter2
     (fun pt pdfn ->
-      iter (fun (k, _) -> Hashtbl.add rs (pdfn, int_of_string k) !num; num += 1) pt)
+      iter (fun (k, _) -> Hashtbl.add rs (pdfn, k) !num; num += 1) pt)
     parent_trees
     (ilist 1 (length pdfs));
   (* Process all /StructParent(s) dictionary entries to point to new /ParentTree entries. *)
@@ -306,7 +307,7 @@ let renumber_parent_trees pdfs =
     map2
       (fun pt pdfnum ->
          map
-           (fun (k, v) -> match Hashtbl.find_opt rs (pdfnum, int_of_string k) with Some k' -> (string_of_int k', v) | None -> assert false)
+           (fun (k, v) -> match Hashtbl.find_opt rs (pdfnum, k) with Some k' -> (k', v) | None -> assert false)
            pt)
       parent_trees
       (ilist 1 (length pdfs))
@@ -316,7 +317,7 @@ let renumber_parent_trees pdfs =
       (fun pdf renumbered ->
          match Pdf.lookup_chain pdf pdf.Pdf.trailerdict ["/Root"; "/StructTreeRoot"; "/ParentTree"] with
          | None -> ()
-         | Some t -> Pdf.replace_chain pdf ["/Root"; "/StructTreeRoot"; "/ParentTree"] (Pdftree.build_name_tree true pdf renumbered))
+         | Some t -> Pdf.replace_chain pdf ["/Root"; "/StructTreeRoot"; "/ParentTree"] (Pdftree.build_number_tree pdf renumbered))
       pdfs
       renumbered_parent_trees
     (*;
