@@ -705,7 +705,8 @@ val roman_lower : int -> string
 (** {2 Parallelism} *)
 
 (** The maximum number of domains, including the calling one, which functions
-that work in parallel may use. The default is
+that work in parallel may use. The default is the value of the environment
+variable CAMLPDF_DOMAINS if it is set to an integer, otherwise
 [Domain.recommended_domain_count ()]. Set it to 1 to do all work on the calling
 domain. Results do not depend on this setting. *)
 val max_domains : int ref

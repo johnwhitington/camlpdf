@@ -7,6 +7,8 @@
 - Faster reading and writing, with lower memory use
 - Flate compression, encryption and decryption are shared among domains. Set
   Pdfutil.max_domains to 1 to prevent this
+- New CAMLPDF_DOMAINS environment variable sets the initial value of
+  Pdfutil.max_domains
 - Decryption is now lazy
 - The predefined CMaps are now included. See Pdfcmap.predefined
 - Many fixes to writing incremental updates and to reading earlier revisions

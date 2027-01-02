@@ -1245,7 +1245,13 @@ let contents_to_file ~filename str =
 let starts_with prefix s = String.starts_with ~prefix s
 
 (* Parallelism *)
-let max_domains = ref (max 1 (Domain.recommended_domain_count ()))
+let max_domains =
+  let n =
+    match Option.bind (Sys.getenv_opt "CAMLPDF_DOMAINS") (fun s -> int_of_string_opt (String.trim s)) with
+    | Some n -> n
+    | None -> Domain.recommended_domain_count ()
+  in
+    ref (max 1 n)
 
 (* Workers take the next unstarted element from a shared counter, so that a
 few large elements do not hold up the rest. Each element's result is written to
